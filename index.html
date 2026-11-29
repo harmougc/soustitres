@@ -96,6 +96,15 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
 .over .nx{color:#fff;text-align:center;max-width:560px;font-size:17px}
 .over .nx small{display:block;color:#bbb;font-size:14px}
 .empty-list{padding:18px;text-align:center;color:var(--mute);border:2px dashed var(--line);border-radius:14px}
+.histo{width:min(640px,100%);text-align:left;display:grid;gap:10px;margin-top:10px}
+.histo h3{margin:0;font:900 22px/1.1 Montserrat,sans-serif}
+.hlist{display:grid;gap:10px}
+.hitem{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:center;padding:10px;border-radius:16px;background:var(--card);border:1px solid var(--line)}
+.hitem img,.hitem .ph{width:64px;height:96px;object-fit:cover;border-radius:10px;background:#2a2430}
+.hitem b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hitem small{color:var(--mute);font-size:13px}
+.hitem .row{margin-top:6px}
+.hitem .btn{min-height:40px;padding:0 12px;font-size:14px}
 .hide{display:none!important}
 </style>
 </head>
@@ -103,7 +112,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
 <header>
   <h1>Sous<span>titres</span></h1>
   <button class="hbtn hide" id="undo" disabled>Annuler</button>
-  <button class="hbtn hide" id="newv">Autre vidéo</button>
+  <button class="hbtn hide" id="newv">Mes vidéos</button>
 </header>
 <main>
   <section class="empty" id="empty">
@@ -112,6 +121,11 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
+    <section class="histo hide" id="histo">
+      <h3>Mes vidéos</h3>
+      <div class="hlist" id="hlist"></div>
+      <p class="note">Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+    </section>
   </section>
 
   <section class="editor" id="editor">
@@ -296,7 +310,7 @@ const dur = () => (isFinite(vid.duration) ? vid.duration : 0);
 
 /* ---------- données ---------- */
 function snapshot() { hist.push(JSON.stringify(caps)); if (hist.length > 60) hist.shift(); $('undo').disabled = false; }
-function save() { if (fileKey) store.set('st-caps:' + fileKey, caps); }
+function save() { if (fileKey) { store.set('st-caps:' + fileKey, caps); saveProject(); } }
 function sortCaps() { caps.sort((a, b) => a.s - b.s); }
 function wordsOf(c) {
   const ws = c.text.split(/\s+/).filter(Boolean);
@@ -453,17 +467,81 @@ $('seek').addEventListener('change', () => { seeking = false; });
 $('play').onclick = () => { if (exporting) return; vid.paused ? vid.play().catch(() => {}) : vid.pause(); };
 
 /* ---------- import ---------- */
-$('file').addEventListener('change', e => {
-  const f = e.target.files[0]; if (!f) return;
-  window.__file = f; fileName = f.name.replace(/\.[^.]+$/, '') || 'video'; fileKey = f.name + '|' + f.size;
+function openFile(f, rec) {
+  window.__file = f; fileName = f.name.replace(/\.[^.]+$/, '') || 'video'; fileKey = (rec && rec.key) || (f.name + '|' + f.size);
   if (vid.src) URL.revokeObjectURL(vid.src);
   vid.src = URL.createObjectURL(f); vid.load();
-  caps = store.get('st-caps:' + fileKey) || []; caps.forEach(c => c.id = uid++); hist = []; $('undo').disabled = true;
-  outBlob = null; $('expDone').classList.add('hide');
+  caps = (rec && rec.caps) || store.get('st-caps:' + fileKey) || []; caps = caps.map(c => ({ ...c, id: uid++ })); hist = []; $('undo').disabled = true;
+  if (rec && rec.style) { st = Object.assign({}, st, rec.style); syncStyle(); styleChanged(); }
+  outBlob = (rec && rec.out) || null; outFile = null; outExt = (rec && rec.outExt) || 'mp4';
+  if (outBlob) { $('outV').src = URL.createObjectURL(outBlob); $('expDone').classList.remove('hide'); $('saveNote').textContent = 'Vidéo déjà exportée, prête à enregistrer.'; } else $('expDone').classList.add('hide');
   $('empty').classList.add('hide'); $('editor').classList.add('on'); $('newv').classList.remove('hide'); $('undo').classList.remove('hide');
-  renderList(); if (caps.length) toast('Sous-titres retrouvés pour cette vidéo');
+  renderList(); if (caps.length && !rec) toast('Sous-titres retrouvés pour cette vidéo');
+  projCreated = rec ? rec.created : Date.now(); thumbDone = !!(rec && rec.thumb); curThumb = rec ? rec.thumb : '';
+  if (!rec || !rec.video) saveProject(true);
+}
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if (!f) return; if (pendingRec) { const r = pendingRec; pendingRec = null; openFile(f, r); } else openFile(f); });
+
+/* ---------- historique (IndexedDB, sur le téléphone) ---------- */
+let dbP = null, projCreated = 0, thumbDone = false, curThumb = '', saveT = 0;
+function db() {
+  if (!dbP) dbP = new Promise((res, rej) => { try { const r = indexedDB.open('soustitres', 1); r.onupgradeneeded = () => r.result.createObjectStore('projets', { keyPath: 'key' }); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } });
+  return dbP;
+}
+async function dbDo(mode, fn) { const d = await db(); return new Promise((res, rej) => { const tx = d.transaction('projets', mode), os = tx.objectStore('projets'); const r = fn(os); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); }
+const dbGet = k => dbDo('readonly', os => os.get(k));
+const dbAll = () => dbDo('readonly', os => os.getAll());
+const dbPut = v => dbDo('readwrite', os => os.put(v));
+const dbDel = k => dbDo('readwrite', os => os.delete(k));
+function makeThumb() {
+  try { if (!vid.videoWidth) return ''; const c = document.createElement('canvas'), k = 160 / Math.max(vid.videoWidth, vid.videoHeight); c.width = Math.round(vid.videoWidth * k); c.height = Math.round(vid.videoHeight * k); c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.7); } catch { return ''; }
+}
+vid.addEventListener('loadeddata', () => { if (!thumbDone && fileKey) { setTimeout(() => { curThumb = makeThumb(); thumbDone = !!curThumb; saveProject(); }, 300); } });
+async function saveProject(withVideo) {
+  if (!fileKey || !window.indexedDB) return;
+  clearTimeout(saveT);
+  saveT = setTimeout(async () => {
+    try {
+      const old = await dbGet(fileKey) || {};
+      const rec = { ...old, key: fileKey, name: fileName, created: old.created || projCreated || Date.now(), updated: Date.now(), caps: caps.map(({ id, ...c }) => c), style: { ...st }, thumb: curThumb || old.thumb || '', dur: dur() };
+      if (withVideo && !old.video && window.__file) rec.video = window.__file;
+      try { await dbPut(rec); } catch (e) { delete rec.video; delete rec.out; await dbPut(rec); toast("Téléphone presque plein : la vidéo d'origine n'a pas été gardée, seuls les sous-titres le sont.", 4500); }
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    } catch (e) { console.warn('historique', e); }
+  }, withVideo ? 0 : 800);
+}
+async function saveExport() {
+  if (!fileKey || !outBlob) return;
+  try { const old = await dbGet(fileKey); if (old) { old.out = outBlob; old.outExt = outExt; old.updated = Date.now(); await dbPut(old); } }
+  catch (e) { toast("Pas assez de place pour garder la vidéo exportée dans l'historique.", 4000); }
+}
+async function renderHisto() {
+  let all = [];
+  try { all = await dbAll(); } catch { $('histo').classList.add('hide'); return; }
+  all.sort((a, b) => b.updated - a.updated);
+  $('histo').classList.toggle('hide', !all.length);
+  document.querySelector('#empty .phone').classList.toggle('hide', all.length > 0);
+  const d = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  $('hlist').innerHTML = all.map(r => {
+    const title = (r.caps && r.caps.length ? r.caps.slice(0, 3).map(c => c.text.replace(/\*/g, '')).join(' ') : r.name) || 'Vidéo';
+    return `<div class="hitem" data-k="${esc(r.key)}">${r.thumb && r.thumb.startsWith('data:image/') ? `<img src="${esc(r.thumb)}" alt="">` : '<div class="ph"></div>'}
+      <div><b>${esc(title)}</b><small>${esc(d(r.updated))} · ${(r.caps || []).length} sous-titres${r.out ? ' · exportée' : ''}${r.video ? '' : ' · vidéo à rechoisir'}</small>
+      <div class="row"><button class="btn main" data-a="open">Ouvrir</button>${r.out ? '<button class="btn hl" data-a="photos">Dans Photos</button>' : ''}<button class="btn danger" data-a="del">Supprimer</button></div></div></div>`;
+  }).join('');
+}
+$('hlist').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const k = b.closest('.hitem').dataset.k;
+  const r = await dbGet(k); if (!r) return renderHisto();
+  if (b.dataset.a === 'del') { if (b.dataset.sure) { await dbDel(k); store.set('st-caps:' + k, null); renderHisto(); toast('Supprimée'); } else { b.dataset.sure = 1; b.textContent = 'Confirmer'; setTimeout(() => { b.textContent = 'Supprimer'; delete b.dataset.sure; }, 4000); } return; }
+  if (b.dataset.a === 'photos') { const f = new File([r.out], `${r.name}-sous-titres.${r.outExt || 'mp4'}`, { type: r.out.type || 'video/mp4' }); if (canShareFile(f)) { try { await navigator.share({ files: [f] }); } catch {} } else saveFile(f.name, r.out); return; }
+  if (b.dataset.a === 'open') {
+    if (r.video) openFile(new File([r.video], r.name + '.' + ((r.video.name || '').split('.').pop() || 'mp4'), { type: r.video.type || 'video/mp4' }), r);
+    else { pendingRec = r; toast("Choisis à nouveau la même vidéo dans ta galerie", 4000); $('file').value = ''; $('file').click(); }
+  }
 });
-$('newv').onclick = () => { if (exporting) return; vid.pause(); $('file').value = ''; $('file').click(); };
+let pendingRec = null;
+$('newv').onclick = () => { if (exporting) return; vid.pause(); saveProject(); $('editor').classList.remove('on'); $('empty').classList.remove('hide'); $('newv').classList.add('hide'); $('undo').classList.add('hide'); setTimeout(renderHisto, 900); scrollTo(0, 0); };
 
 /* ---------- onglets ---------- */
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
@@ -686,7 +764,7 @@ $('guides').addEventListener('change', drawOv);
   wr.addEventListener('pointerup', end); wr.addEventListener('pointercancel', end);
 }
 for (const [id, k] of Object.entries(SMAP)) $(id).addEventListener('input', e => { const el = e.target; st[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value; syncStyle(); styleChanged(); });
-function styleChanged() { store.set('st-style', st); document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).then(drawOv, drawOv); drawOv(); }
+function styleChanged() { store.set('st-style', st); if (fileKey) saveProject(); document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).then(drawOv, drawOv); drawOv(); }
 syncStyle(); document.fonts.ready.then(drawOv);
 
 /* ---------- emojis et mots clés ---------- */
@@ -801,6 +879,7 @@ $('goExp').onclick = async () => {
   const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
   outExt = type.includes('mp4') ? 'mp4' : 'webm';
   outBlob = new Blob(chunks, { type }); outFile = new File([outBlob], `${fileName}-sous-titres.${outExt}`, { type });
+  saveExport();
   $('shareV').textContent = canShareFile(outFile) ? 'Enregistrer dans Photos' : 'Enregistrer la vidéo';
   $('outV').src = URL.createObjectURL(outBlob); $('expDone').classList.remove('hide');
   $('saveNote').textContent = `Vidéo prête : ${W}×${H}, même qualité que l’original (${(outBlob.size / 1e6).toFixed(1)} Mo, ${outExt.toUpperCase()}).` + (outExt === 'webm' ? ' Ce navigateur crée du WebM : TikTok et Instagram l’acceptent en général, sinon passe par CapCut.' : '');
@@ -819,6 +898,7 @@ $('shareV').onclick = async () => {
 $('saveV').onclick = () => { if (outBlob) saveFile(`${fileName}-sous-titres.${outExt}`, outBlob, $('saveNote')); };
 
 renderList();
+renderHisto();
 }
 </script>
 </body>
