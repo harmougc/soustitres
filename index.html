@@ -574,12 +574,27 @@ async function asrSend(msg, transfer) {
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
 function autoBusy(b) { $('goAuto').disabled = b; $('autoProg').classList.toggle('hide', !b && !$('autoMsg').textContent.startsWith('Erreur')); }
-function ensureGraph() {
+// Le son de l'aperçu passe toujours directement par la vidéo (il marche même iPhone en mode silencieux).
+// Pour enregistrer ou écouter le son, on utilise une copie cachée de la vidéo, jamais l'aperçu.
+function audioCtx() {
   const AC = window.AudioContext || window.webkitAudioContext;
-  if (!ac) { ac = new AC(); srcNode = ac.createMediaElementSource(vid); aDest = ac.createMediaStreamDestination(); srcNode.connect(aDest); srcNode.connect(ac.destination); }
+  if (!ac) ac = new AC();
   try { ac.resume(); } catch {}
   return ac;
 }
+function makeTap() {
+  const ctx = audioCtx();
+  const xv = document.createElement('video');
+  xv.playsInline = true; xv.setAttribute('playsinline', ''); xv.preload = 'auto'; xv.src = vid.currentSrc || vid.src;
+  xv.style.cssText = 'position:fixed;left:0;bottom:0;width:4px;height:4px;opacity:.01;pointer-events:none;z-index:-1';
+  document.body.appendChild(xv);
+  const src = ctx.createMediaElementSource(xv), dest = ctx.createMediaStreamDestination(); src.connect(dest);
+  // débloque la lecture tant qu'on est dans le geste de l'utilisatrice (le son ne sort pas : il va seulement vers l'enregistrement)
+  let ready = Promise.resolve();
+  try { const pr = xv.play(); if (pr && pr.then) ready = pr.then(() => xv.pause(), () => {}); } catch {}
+  return { xv, src, dest, ctx, ready, done() { try { xv.pause(); src.disconnect(); } catch {} xv.removeAttribute('src'); xv.load(); xv.remove(); } };
+}
+async function seekTo(v, t) { if (Math.abs(v.currentTime - t) < 0.01 && v.readyState >= 2) return; v.currentTime = t; await new Promise(r => { v.addEventListener('seeked', r, { once: true }); setTimeout(r, 2000); }); }
 function mixDown(ab) {
   const n = ab.length, out = new Float32Array(n);
   for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += d[i] / ab.numberOfChannels; }
@@ -616,7 +631,7 @@ async function extractAac(buf) {
   let n = 0; for (const x of samples) n += x.size + 7;
   const out = new Uint8Array(n); let o = 0;
   for (const x of samples) { const L = x.size + 7; out.set([0xFF, 0xF1, ((ot - 1) << 6) | (fi << 2) | (ch >> 2), ((ch & 3) << 6) | (L >> 11), (L >> 3) & 0xFF, ((L & 7) << 5) | 0x1F, 0xFC], o); out.set(x.data, o + 7); o += L; }
-  const ab = await decodeWith(ensureGraph(), out.buffer);
+  const ab = await decodeWith(audioCtx(), out.buffer);
   let a = mixDown(ab);
   // calage : liste d'édition (début de la piste son) et décalage du premier échantillon
   const ts = trak.mdia.mdhd.timescale; let lead = samples[0].cts / ts, skip = 0;
@@ -633,38 +648,40 @@ async function decodeAudio(file) {
   // 2) extraction de la piste son du fichier (vidéos iPhone)
   try { return await extractAac(buf); } catch (e) { console.warn('aac ' + (e && e.message || e)); }
   // 3) décodage à la fréquence normale de l'appareil
-  try { return mixDown(await decodeWith(ensureGraph(), buf.slice(0))); } catch (e) {}
+  try { return mixDown(await decodeWith(audioCtx(), buf.slice(0))); } catch (e) {}
   throw new Error('decode');
 }
 // 3) secours (vidéos iPhone .mov) : on écoute la vidéo en la lisant une fois
-async function captureAudio() {
-  const ctx = ensureGraph(); await ctx.resume().catch(() => {});
+async function captureAudio(tap) {
+  const { xv, ctx, src } = tap; await tap.ready; await ctx.resume().catch(() => {});
+  const D = isFinite(xv.duration) ? xv.duration : dur();
   // chaque bloc de son est rangé à l'instant exact de la vidéo où il a été entendu
-  const sr = ctx.sampleRate, B = 4096, proc = ctx.createScriptProcessor(B, 1, 1), all = new Float32Array(Math.ceil((dur() + 1) * sr)); let stop = false;
+  const sr = ctx.sampleRate, B = 4096, proc = ctx.createScriptProcessor(B, 1, 1), all = new Float32Array(Math.ceil((D + 1) * sr)); let stop = false;
   proc.onaudioprocess = e => {
     e.outputBuffer.getChannelData(0).fill(0);
-    if (stop || vid.paused) return;
-    const d = e.inputBuffer.getChannelData(0), pos = Math.round((vid.currentTime - B / sr) * sr);
+    if (stop || xv.paused) return;
+    const d = e.inputBuffer.getChannelData(0), pos = Math.round((xv.currentTime - B / sr) * sr);
     for (let i = 0; i < d.length; i++) { const k = pos + i; if (k >= 0 && k < all.length) all[k] = d[i]; }
   };
-  srcNode.connect(proc); proc.connect(ctx.destination);
-  vid.currentTime = 0; await new Promise(r => { vid.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); });
-  try { await vid.play(); } catch { $('autoMsg').textContent = 'Touche le bouton ▶ sous la vidéo pour lancer l\'écoute.'; await new Promise(r => vid.addEventListener('playing', r, { once: true })); }
-  await new Promise(r => { const f = () => { const p = dur() ? vid.currentTime / dur() : 0; $('autoMsg').textContent = `Écoute de la vidéo… ${Math.round(p * 100)} % (laisse-la jouer jusqu'au bout)`; $('autoBar').style.width = (p * 100) + '%'; if (vid.ended || vid.paused) r(); else setTimeout(f, 250); }; f(); });
-  stop = true; vid.pause(); try { srcNode.disconnect(proc); proc.disconnect(); } catch {}
-  if (!vid.ended && vid.currentTime < dur() - 0.5) throw new Error('interrompu');
-  return resample(all.subarray(0, Math.ceil(dur() * sr)), sr);
+  src.connect(proc); proc.connect(ctx.destination);
+  await seekTo(xv, 0);
+  try { await xv.play(); } catch { throw new Error('lecture'); }
+  await new Promise(r => { const f = () => { const p = D ? xv.currentTime / D : 0; $('autoMsg').textContent = `Écoute de la vidéo… ${Math.round(p * 100)} % (garde l'appli ouverte)`; $('autoBar').style.width = (p * 100) + '%'; if (xv.ended || xv.paused) r(); else setTimeout(f, 250); }; f(); });
+  stop = true; xv.pause(); try { src.disconnect(proc); proc.disconnect(); } catch {}
+  if (!xv.ended && xv.currentTime < D - 0.5) throw new Error('interrompu');
+  return resample(all.subarray(0, Math.ceil(D * sr)), sr);
 }
 $('goAuto').onclick = async () => {
   if (!window.__file) return;
-  ensureGraph();
+  audioCtx(); const tap = makeTap();
   $('autoMsg').textContent = 'Lecture du son de la vidéo…'; $('autoBar').style.width = '0%'; autoBusy(true); $('autoProg').classList.remove('hide');
   let audio;
   try { audio = await decodeAudio(window.__file); }
   catch (e) {
-    try { audio = await captureAudio(); }
-    catch (e2) { autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
+    try { audio = await captureAudio(tap); }
+    catch (e2) { tap.done(); autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
   }
+  tap.done();
   autoT0 = performance.now();
   asrSend({ type: 'run', audio, language: $('lang').value }, [audio.buffer]);
 };
@@ -838,7 +855,7 @@ async function saveFile(name, data, noteEl) {
 }
 
 /* ---------- export vidéo ---------- */
-let ac = null, srcNode = null, aDest = null;
+let ac = null;
 function pickMime() {
   const list = ['video/mp4;codecs="avc1.640028,mp4a.40.2"', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
   if (!window.MediaRecorder) return null;
@@ -850,17 +867,19 @@ $('goExp').onclick = async () => {
   if (!caps.length) { toast("Ajoute d'abord des sous-titres"); return; }
   const mime = pickMime(); const cv = document.createElement('canvas');
   if (mime === null || !cv.captureStream) { toast("Ce navigateur ne sait pas créer la vidéo. Essaie Safari (iPhone) ou Chrome (Android).", 5000); return; }
-  try {
-    ensureGraph();
-  } catch { ac = null; }
+  let tap; try { tap = makeTap(); } catch { toast("Impossible de préparer l'enregistrement du son", 4000); return; }
+  const xv = tap.xv;
   vid.pause();
   // Qualité d'origine : même résolution, même cadence d'images, débit au moins égal à l'original
   const W = vid.videoWidth, H = vid.videoHeight;
   cv.width = W; cv.height = H; const cx = cv.getContext('2d', { alpha: false }); cx.imageSmoothingQuality = 'high';
   await document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).catch(() => {});
-  vid.currentTime = 0; await new Promise(r => { vid.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); });
-  const stream = vid.requestVideoFrameCallback ? cv.captureStream() : cv.captureStream(60);
-  if (aDest) aDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  await tap.ready;
+  if (xv.readyState < 2) await new Promise(r => { xv.addEventListener('loadeddata', r, { once: true }); setTimeout(r, 4000); });
+  await seekTo(xv, 0);
+  const XD = isFinite(xv.duration) ? xv.duration : dur();
+  const stream = xv.requestVideoFrameCallback ? cv.captureStream() : cv.captureStream(60);
+  tap.dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
   const srcBps = window.__file && dur() ? window.__file.size * 8 / dur() : 0;
   const opts = { videoBitsPerSecond: Math.round(Math.min(80e6, Math.max(srcBps * 1.25, W * H * 30 * 0.2, 8e6))), audioBitsPerSecond: 192000 }; if (mime) opts.mimeType = mime;
   let rec; try { rec = new MediaRecorder(stream, opts); } catch { rec = new MediaRecorder(stream); }
@@ -868,17 +887,17 @@ $('goExp').onclick = async () => {
   exporting = { rec, cancel: false };
   $('expProg').classList.remove('hide'); $('expDone').classList.add('hide'); $('goExp').disabled = true; $('expMsg').textContent = 'Enregistrement en cours… 0 %'; $('expBar').style.width = '0%';
   const draw = () => {
-    cx.drawImage(vid, 0, 0, W, H); drawCaps(cx, W, H, vid.currentTime);
-    const p = dur() ? vid.currentTime / dur() : 0; $('expBar').style.width = (p * 100) + '%'; $('expMsg').textContent = `Enregistrement en cours… ${Math.round(p * 100)} %`;
-    drawOv(); updTime();
-    if (exporting && !vid.ended && !exporting.cancel) { if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(draw); else requestAnimationFrame(draw); }
+    cx.drawImage(xv, 0, 0, W, H); drawCaps(cx, W, H, xv.currentTime);
+    const p = XD ? xv.currentTime / XD : 0; $('expBar').style.width = (p * 100) + '%'; $('expMsg').textContent = `Enregistrement en cours… ${Math.round(p * 100)} %`;
+    if (exporting && !xv.ended && !exporting.cancel) { if (xv.requestVideoFrameCallback) xv.requestVideoFrameCallback(draw); else requestAnimationFrame(draw); }
   };
   const done = new Promise(r => { rec.onstop = r; });
   draw(); rec.start(1000);
-  try { await vid.play(); } catch { toast('Touche « Lecture » pour lancer l’enregistrement', 4000); }
-  if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
-  await new Promise(r => { const f = () => { if (vid.ended || exporting.cancel) r(); else setTimeout(f, 200); }; f(); });
-  draw(); vid.pause(); rec.stop(); await done;
+  try { await tap.ctx.resume(); } catch {}
+  try { await xv.play(); } catch { exporting.cancel = true; toast("La lecture a été bloquée par l'iPhone : touche à nouveau « Créer la vidéo ».", 5000); }
+  if (xv.requestVideoFrameCallback) xv.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
+  await new Promise(r => { const f = () => { if (xv.ended || exporting.cancel || (xv.paused && xv.currentTime > 0.2)) r(); else setTimeout(f, 200); }; f(); });
+  draw(); xv.pause(); rec.stop(); await done; tap.done();
   const cancelled = exporting.cancel; exporting = null; $('goExp').disabled = false; $('expProg').classList.add('hide');
   if (cancelled) { toast('Export arrêté'); return; }
   const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
