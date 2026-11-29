@@ -240,7 +240,8 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
           </div>
           <div id="expDone" class="hide" style="display:grid;gap:8px">
             <video id="outV" playsinline controls style="max-width:100%;max-height:50vh;border-radius:12px;background:#000"></video>
-            <button class="btn hl" id="saveV">Enregistrer la vidéo</button>
+            <button class="btn hl" id="shareV">Enregistrer dans Photos</button>
+            <button class="btn" id="saveV">Télécharger le fichier</button>
             <p class="note" id="saveNote"></p>
           </div>
         </div>
@@ -799,11 +800,22 @@ $('goExp').onclick = async () => {
   if (cancelled) { toast('Export arrêté'); return; }
   const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
   outExt = type.includes('mp4') ? 'mp4' : 'webm';
-  outBlob = new Blob(chunks, { type });
+  outBlob = new Blob(chunks, { type }); outFile = new File([outBlob], `${fileName}-sous-titres.${outExt}`, { type });
+  $('shareV').textContent = canShareFile(outFile) ? 'Enregistrer dans Photos' : 'Enregistrer la vidéo';
   $('outV').src = URL.createObjectURL(outBlob); $('expDone').classList.remove('hide');
   $('saveNote').textContent = `Vidéo prête : ${W}×${H}, même qualité que l’original (${(outBlob.size / 1e6).toFixed(1)} Mo, ${outExt.toUpperCase()}).` + (outExt === 'webm' ? ' Ce navigateur crée du WebM : TikTok et Instagram l’acceptent en général, sinon passe par CapCut.' : '');
 };
 $('stopExp').onclick = () => { if (exporting) exporting.cancel = true; };
+// Partage natif : sur iPhone, la feuille de partage propose « Enregistrer la vidéo » (photothèque)
+let outFile = null;
+const canShareFile = f => { try { return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [f] })); } catch { return false; } };
+$('shareV').onclick = async () => {
+  if (!outBlob) return;
+  if (!outFile) outFile = new File([outBlob], `${fileName}-sous-titres.${outExt}`, { type: outBlob.type || 'video/mp4' });
+  if (!canShareFile(outFile)) { saveFile(outFile.name, outBlob, $('saveNote')); return; }
+  try { await navigator.share({ files: [outFile] }); $('saveNote').textContent = 'Si tu as choisi « Enregistrer la vidéo », elle est dans ta photothèque.'; }
+  catch (e) { if (e && e.name !== 'AbortError') { toast('Partage impossible, téléchargement du fichier'); saveFile(outFile.name, outBlob, $('saveNote')); } }
+};
 $('saveV').onclick = () => { if (outBlob) saveFile(`${fileName}-sous-titres.${outExt}`, outBlob, $('saveNote')); };
 
 renderList();
