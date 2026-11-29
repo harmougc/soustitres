@@ -118,14 +118,14 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
   <section class="empty" id="empty">
     <div class="phone" aria-hidden="true"><div class="face"></div><div class="body"></div><div class="pcap">Ma routine <b>du matin</b></div></div>
     <h2>Des sous-titres qui claquent, en deux minutes</h2>
-    <p class="note" style="margin:0">Version 1.9</p>
+    <p class="note" style="margin:0">Version 2.0</p>
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 1.9. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 2.0. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -535,7 +535,8 @@ async function saveProject(withVideo) {
     try {
       const old = await dbGet(fileKey) || {};
       const rec = { ...old, key: fileKey, name: fileName, created: old.created || projCreated || Date.now(), updated: Date.now(), caps: caps.map(({ id, ...c }) => c), style: { ...st }, thumb: curThumb || old.thumb || '', dur: dur() };
-      if (withVideo && !old.video && window.__file) rec.video = window.__file;
+      // copie réelle du contenu (sur iPhone, garder seulement le fichier choisi ne suffit pas : il devient illisible plus tard)
+      if (withVideo && window.__file && (!old.video || old.videoRef)) { try { rec.video = new Blob([await window.__file.arrayBuffer()], { type: window.__file.type || 'video/mp4' }); rec.videoExt = (window.__file.name.split('.').pop() || 'mp4'); delete rec.videoRef; } catch (e) { rec.video = window.__file; rec.videoRef = true; } }
       try { await dbPut(rec); } catch (e) { delete rec.video; delete rec.out; await dbPut(rec); toast("Téléphone presque plein : la vidéo d'origine n'a pas été gardée, seuls les sous-titres le sont.", 4500); }
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     } catch (e) { console.warn('historique', e); }
@@ -567,8 +568,10 @@ $('hlist').addEventListener('click', async e => {
   if (b.dataset.a === 'del') { if (b.dataset.sure) { await dbDel(k); store.set('st-caps:' + k, null); renderHisto(); toast('Supprimée'); } else { b.dataset.sure = 1; b.textContent = 'Confirmer'; setTimeout(() => { b.textContent = 'Supprimer'; delete b.dataset.sure; }, 4000); } return; }
   if (b.dataset.a === 'photos') { const f = new File([r.out], `${r.name}-sous-titres.${r.outExt || 'mp4'}`, { type: r.out.type || 'video/mp4' }); if (canShareFile(f)) { try { await navigator.share({ files: [f] }); } catch {} } else saveFile(f.name, r.out); return; }
   if (b.dataset.a === 'open') {
-    if (r.video) openFile(new File([r.video], r.name + '.' + ((r.video.name || '').split('.').pop() || 'mp4'), { type: r.video.type || 'video/mp4' }), r);
-    else { pendingRec = r; toast("Choisis à nouveau la même vidéo dans ta galerie", 4000); $('file').value = ''; $('file').click(); }
+    let ok = !!r.video;
+    if (ok) { try { await r.video.slice(0, 16).arrayBuffer(); } catch { ok = false; } }
+    if (ok) openFile(new File([r.video], r.name + '.' + (r.videoExt || (r.video.name || '').split('.').pop() || 'mp4'), { type: r.video.type || 'video/mp4' }), r);
+    else { pendingRec = { ...r, video: null }; $('file').value = ''; toast("Touche « Choisir une vidéo » et reprends la même vidéo dans ta galerie : ses sous-titres seront remis.", 6000); scrollTo(0, 0); }
   }
 });
 let pendingRec = null;
@@ -593,9 +596,9 @@ function onAsr(m) {
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=1.9', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.9'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=2.0', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=2.0'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=1.9'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=2.0'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
