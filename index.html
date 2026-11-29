@@ -478,22 +478,56 @@ async function asrSend(msg, transfer) {
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
 function autoBusy(b) { $('goAuto').disabled = b; $('autoProg').classList.toggle('hide', !b && !$('autoMsg').textContent.startsWith('Erreur')); }
-async function decodeAudio(file) {
-  const buf = await file.arrayBuffer();
-  const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  const ctx = new AC(1, 16000, 16000);
-  const ab = await new Promise((res, rej) => { const p = ctx.decodeAudioData(buf, res, rej); if (p && p.then) p.then(res, rej); });
+function ensureGraph() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!ac) { ac = new AC(); srcNode = ac.createMediaElementSource(vid); aDest = ac.createMediaStreamDestination(); srcNode.connect(aDest); srcNode.connect(ac.destination); }
+  try { ac.resume(); } catch {}
+  return ac;
+}
+function mixDown(ab) {
   const n = ab.length, out = new Float32Array(n);
   for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) out[i] += d[i] / ab.numberOfChannels; }
-  if (ab.sampleRate !== 16000) { const r = ab.sampleRate / 16000, m = Math.floor(n / r), o = new Float32Array(m); for (let i = 0; i < m; i++) o[i] = out[Math.floor(i * r)]; return o; }
-  return out;
+  return resample(out, ab.sampleRate);
+}
+function resample(a, sr) {
+  if (sr === 16000) return a;
+  const r = sr / 16000, m = Math.floor(a.length / r), o = new Float32Array(m);
+  for (let i = 0; i < m; i++) { const s0 = Math.floor(i * r), s1 = Math.min(a.length, Math.floor((i + 1) * r)); let acc = 0; for (let k = s0; k < s1; k++) acc += a[k]; o[i] = acc / Math.max(1, s1 - s0); }
+  return o;
+}
+function decodeWith(ctx, buf) { return new Promise((res, rej) => { const p = ctx.decodeAudioData(buf, res, rej); if (p && p.then) p.then(res, rej); }); }
+async function decodeAudio(file) {
+  const buf = await file.arrayBuffer();
+  // 1) décodage direct à 16 kHz
+  try { const O = window.OfflineAudioContext || window.webkitOfflineAudioContext; return mixDown(await decodeWith(new O(1, 16000, 16000), buf.slice(0))); } catch (e) {}
+  // 2) décodage à la fréquence normale de l'appareil
+  try { return mixDown(await decodeWith(ensureGraph(), buf.slice(0))); } catch (e) {}
+  throw new Error('decode');
+}
+// 3) secours (vidéos iPhone .mov) : on écoute la vidéo en la lisant une fois
+async function captureAudio() {
+  const ctx = ensureGraph(); await ctx.resume().catch(() => {});
+  const proc = ctx.createScriptProcessor(4096, 1, 1), chunks = []; let stop = false;
+  proc.onaudioprocess = e => { if (!stop && !vid.paused) chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); e.outputBuffer.getChannelData(0).fill(0); };
+  srcNode.connect(proc); proc.connect(ctx.destination);
+  vid.currentTime = 0; await new Promise(r => { vid.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); });
+  try { await vid.play(); } catch { $('autoMsg').textContent = 'Touche le bouton ▶ sous la vidéo pour lancer l\'écoute.'; await new Promise(r => vid.addEventListener('playing', r, { once: true })); }
+  await new Promise(r => { const f = () => { const p = dur() ? vid.currentTime / dur() : 0; $('autoMsg').textContent = `Écoute de la vidéo… ${Math.round(p * 100)} % (laisse-la jouer jusqu'au bout)`; $('autoBar').style.width = (p * 100) + '%'; if (vid.ended || vid.paused) r(); else setTimeout(f, 250); }; f(); });
+  stop = true; vid.pause(); try { srcNode.disconnect(proc); proc.disconnect(); } catch {}
+  const n = chunks.reduce((a, c) => a + c.length, 0), all = new Float32Array(n); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  if (!vid.ended && vid.currentTime < dur() - 0.5) throw new Error('interrompu');
+  return resample(all, ctx.sampleRate);
 }
 $('goAuto').onclick = async () => {
   if (!window.__file) return;
+  ensureGraph();
   $('autoMsg').textContent = 'Lecture du son de la vidéo…'; $('autoBar').style.width = '0%'; autoBusy(true); $('autoProg').classList.remove('hide');
   let audio;
   try { audio = await decodeAudio(window.__file); }
-  catch (e) { autoBusy(false); $('autoMsg').textContent = "Erreur : impossible de lire le son de cette vidéo. Essaie avec la vidéo exportée depuis ta galerie, ou tape le texte à la main."; $('autoProg').classList.remove('hide'); return; }
+  catch (e) {
+    try { audio = await captureAudio(); }
+    catch (e2) { autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
+  }
   autoT0 = performance.now();
   asrSend({ type: 'run', audio, language: $('lang').value }, [audio.buffer]);
 };
@@ -680,9 +714,7 @@ $('goExp').onclick = async () => {
   const mime = pickMime(); const cv = document.createElement('canvas');
   if (mime === null || !cv.captureStream) { toast("Ce navigateur ne sait pas créer la vidéo. Essaie Safari (iPhone) ou Chrome (Android).", 5000); return; }
   try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!ac) { ac = new AC(); srcNode = ac.createMediaElementSource(vid); aDest = ac.createMediaStreamDestination(); srcNode.connect(aDest); srcNode.connect(ac.destination); }
-    ac.resume();
+    ensureGraph();
   } catch { ac = null; }
   vid.pause();
   let W = vid.videoWidth, H = vid.videoHeight; const k = Math.min(1, 1920 / Math.max(W, H)); W = Math.round(W * k / 2) * 2; H = Math.round(H * k / 2) * 2;
