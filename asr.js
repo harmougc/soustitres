@@ -46,24 +46,74 @@ function windows(a, sr) {
   return out;
 }
 
+// Détection de la voix : on repère, par tranches de 20 ms, les moments où quelqu'un parle
+function voiced(a, sr) {
+  const F = Math.round(sr * 0.02), n = Math.floor(a.length / F), rms = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let e = 0; for (let j = i * F; j < (i + 1) * F; j++) e += a[j] * a[j]; rms[i] = Math.sqrt(e / F); }
+  const sorted = Array.from(rms).sort((x, y) => x - y), lo = sorted[Math.floor(n * 0.15)] || 0, hi = sorted[Math.floor(n * 0.97)] || 0;
+  const thr = lo + (hi - lo) * 0.12;
+  const v = new Uint8Array(n); for (let i = 0; i < n; i++) v[i] = rms[i] > thr ? 1 : 0;
+  // bouche les petits trous (< 150 ms) et enlève les bruits isolés (< 60 ms)
+  const fill = (val, max) => { let i = 0; while (i < n) { if (v[i] === val) { let j = i; while (j < n && v[j] === val) j++; if (j - i <= max && i > 0 && j < n) for (let k = i; k < j; k++) v[k] = 1 - val; i = j; } else i++; } };
+  fill(0, 7); fill(1, 3);
+  const iv = []; let i = 0;
+  while (i < n) { if (v[i]) { let j = i; while (j < n && v[j]) j++; iv.push([i * 0.02, j * 0.02]); i = j; } else i++; }
+  return iv;
+}
+function clipIv(iv, lo, hi) { const out = []; for (const [a, b] of iv) { const x = Math.max(a, lo), y = Math.min(b, hi); if (y - x > 0.01) out.push([x, y]); } return out; }
+// Place chaque mot sur les moments où la voix est réellement présente :
+// chaque bloc de voix est rattaché à la phrase du modèle qui le recouvre le plus.
+function alignWindow(segs, iv, winLen) {
+  const out = [], parts = segs.map(() => []);
+  if (!segs.length) return out;
+  const ov = (a, b, g) => Math.max(0, Math.min(b, g.e) - Math.max(a, g.s));
+  let minIdx = 0;
+  for (const [a, b] of iv) {
+    const ovs = segs.map(g => ov(a, b, g)), big = ovs.map((o, i) => o > 0.25 ? i : -1).filter(i => i >= minIdx);
+    if (big.length >= 2) {
+      // parole continue sur plusieurs phrases : on coupe le bloc aux frontières annoncées
+      for (let k = 0; k < big.length; k++) {
+        const i = big[k], x = k === 0 ? a : Math.max(a, (segs[big[k - 1]].e + segs[i].s) / 2), y = k === big.length - 1 ? b : Math.min(b, (segs[i].e + segs[big[k + 1]].s) / 2);
+        if (y > x) parts[i].push([x, y]);
+      }
+      minIdx = big[big.length - 1];
+      continue;
+    }
+    let best = -1, bo = 0; ovs.forEach((o, i) => { if (i >= minIdx && o > bo) { bo = o; best = i; } });
+    if (best < 0) { let bd = Infinity; segs.forEach((g, i) => { if (i < minIdx) return; const d = Math.min(Math.abs(a - g.e), Math.abs(b - g.s)); if (d < bd) { bd = d; best = i; } }); if (bd > 1.5) continue; }
+    parts[best].push([a, b]); minIdx = best;
+  }
+  segs.forEach((g, i) => {
+    let P = parts[i];
+    if (!P.length) { const prevEnd = out.length ? out[out.length - 1].e : 0; const x = Math.max(prevEnd, g.s); P = [[x, Math.max(x + 0.3, g.e)]]; }
+    const ws = g.t.split(/\s+/).filter(Boolean), L = ws.reduce((a, w) => a + w.length + 1, 0) || 1, V = P.reduce((a, [x, y]) => a + y - x, 0);
+    const at = f => { let r = f * V; for (const [x, y] of P) { if (r <= y - x + 1e-9) return x + r; r -= y - x; } return P[P.length - 1][1]; };
+    let acc = 0;
+    for (const w of ws) { const s0 = at(acc / L); acc += w.length + 1; out.push({ t: w, s: s0, e: Math.max(s0 + 0.05, at((acc - 1) / L)) }); }
+  });
+  return out;
+}
+
 async function run({ audio, language }) {
   const t = await load();
   const sr = 16000, wins = windows(audio, sr), words = [];
   post({ type: 'status', text: 'Écoute de la vidéo…' });
   post({ type: 'progress', done: 0, total: wins.length });
   for (let k = 0; k < wins.length; k++) {
-    const [a, b] = wins[k], off = a / sr;
+    const [a, b] = wins[k], off = a / sr, winLen = (b - a) / sr;
     const seg = audio.subarray(a, b);
-    // Horodatage par phrase (le mode mot par mot de ce modèle est instable) ;
-    // les mots sont ensuite répartis dans chaque phrase.
     const res = await t(seg, { language, task: 'transcribe', return_timestamps: true });
-    res.phrases = true;
+    const segs = [];
     for (const c of res.chunks || []) {
       const txt = (c.text || '').trim(); if (!txt) continue;
       let [s, e] = c.timestamp || [0, null];
-      s = (s ?? 0) + off; e = e == null ? Math.min(b / sr, s + 0.6) : e + off;
-      words.push({ t: txt, s, e, phrase: !!res.phrases });
+      s = Math.min(s ?? 0, winLen); e = e == null ? Math.min(winLen, s + 2) : Math.min(e, winLen);
+      if (s >= winLen - 0.05) continue; // texte inventé après la fin du son
+      const norm = txt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
+      if (segs.some(g => g.n === norm)) continue; // répétition inventée par le modèle
+      segs.push({ t: txt, n: norm, s, e: Math.max(e, s + 0.2) });
     }
+    for (const w of alignWindow(segs, voiced(seg, sr), winLen)) words.push({ t: w.t, s: w.s + off, e: w.e + off });
     post({ type: 'progress', done: k + 1, total: wins.length });
   }
   post({ type: 'done', words });
