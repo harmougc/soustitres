@@ -118,20 +118,24 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
   <section class="empty" id="empty">
     <div class="phone" aria-hidden="true"><div class="face"></div><div class="body"></div><div class="pcap">Ma routine <b>du matin</b></div></div>
     <h2>Des sous-titres qui claquent, en deux minutes</h2>
-    <p class="note" style="margin:0">Version 1.8</p>
+    <p class="note" style="margin:0">Version 1.9</p>
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 1.8. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 1.9. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
   <section class="editor" id="editor">
     <div class="stage">
       <div class="vwrap" id="vwrap"><video id="vid" playsinline preload="auto"></video><canvas id="ov"></canvas></div>
+      <details class="note" id="diagBox" style="margin:2px 0"><summary>Le son ne marche pas ?</summary>
+        <div class="row" style="margin-top:6px"><button class="btn" id="diagBtn">Diagnostic du son</button><button class="btn" id="nativeBtn">Lecteur iPhone</button></div>
+        <pre id="diagOut" style="white-space:pre-wrap;font-size:13px;margin:6px 0 0"></pre>
+      </details>
       <div class="ctrl">
         <button class="round" id="play" aria-label="Lecture"><svg viewBox="0 0 24 24" fill="currentColor"><path id="playIco" d="M7 4l13 8-13 8z"/></svg></button>
         <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position dans la vidéo">
@@ -471,6 +475,24 @@ function updTime() { $('tm').textContent = fmt0(vid.currentTime) + ' / ' + fmt0(
 let seeking = false;
 $('seek').addEventListener('input', e => { seeking = true; vid.currentTime = e.target.value / 1000 * dur(); });
 $('seek').addEventListener('change', () => { seeking = false; });
+$('nativeBtn').onclick = () => { vid.controls = !vid.controls; toast(vid.controls ? "Lecteur iPhone activé : utilise ses boutons pour lire la vidéo" : 'Lecteur iPhone désactivé'); };
+$('diagBtn').onclick = async () => {
+  const o = $('diagOut'), L = [];
+  const f = window.__file;
+  L.push(`Version ${document.querySelector('#empty .note').textContent}`);
+  L.push(`Fichier : ${f ? `${f.type || '?'} · ${(f.size / 1e6).toFixed(1)} Mo · ${f.name}` : 'aucun'}`);
+  L.push(`Lecteur : muet=${vid.muted ? 'oui' : 'non'} · volume=${vid.volume} · prêt=${vid.readyState} · en pause=${vid.paused ? 'oui' : 'non'}`);
+  L.push(`Pistes son vues par Safari : ${vid.audioTracks ? vid.audioTracks.length : 'inconnu'} · son décodé : ${vid.webkitAudioDecodedByteCount ?? 'inconnu'} octets`);
+  L.push(`Session audio : ${navigator.audioSession ? navigator.audioSession.type : 'non dispo'} · moteur audio : ${ac ? ac.state : 'fermé'}`);
+  o.textContent = L.join('\n') + '\nAnalyse du fichier…';
+  try {
+    await loadMp4box(); const mf = MP4Box.createFile(); const b = (await f.arrayBuffer()); b.fileStart = 0;
+    const info = await new Promise((res, rej) => { mf.onReady = res; mf.onError = rej; mf.appendBuffer(b); mf.flush(); setTimeout(() => rej(new Error('délai')), 6000); });
+    L.push(`Dans le fichier : ${info.audioTracks.length} piste(s) son ${info.audioTracks.map(t => t.codec + ' ' + (t.audio ? t.audio.sample_rate + ' Hz' : '')).join(', ')} · ${info.videoTracks.length} piste(s) image`);
+  } catch (e) { L.push('Analyse du fichier impossible : ' + (e && e.message || e)); }
+  if (outBlob) L.push(`Vidéo exportée : ${outBlob.type} · ${(outBlob.size / 1e6).toFixed(1)} Mo · pistes son lues : ${$('outV').audioTracks ? $('outV').audioTracks.length : 'inconnu'}`);
+  o.textContent = L.join('\n');
+};
 $('snd').onclick = () => { playbackSession(); vid.muted = false; vid.volume = 1; if (!exporting && !$('goAuto').disabled) closeAudio(); if (vid.paused) vid.play().catch(() => {}); toast('Son activé. Monte le volume avec les boutons du téléphone.', 2500); };
 vid.addEventListener('play', () => { playbackSession(); if (vid.muted) vid.muted = false; });
 $('play').onclick = () => { if (exporting) return; vid.paused ? vid.play().catch(() => {}) : vid.pause(); };
@@ -571,9 +593,9 @@ function onAsr(m) {
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=1.8', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.8'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=1.9', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.9'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=1.8'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=1.9'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
@@ -622,7 +644,7 @@ function loadMp4box() {
   return mp4boxP;
 }
 // Extrait la piste son AAC d'un .mov / .mp4 (vidéos iPhone) et la décode, avec son placement exact dans le temps
-async function extractAac(buf) {
+async function aacBuffer(buf, ctx) {
   await loadMp4box();
   const f = MP4Box.createFile();
   const info = await new Promise((res, rej) => { f.onReady = res; f.onError = rej; const b = buf.slice(0); b.fileStart = 0; f.appendBuffer(b); f.flush(); setTimeout(() => rej(new Error('mp4box')), 8000); });
@@ -639,12 +661,16 @@ async function extractAac(buf) {
   let n = 0; for (const x of samples) n += x.size + 7;
   const out = new Uint8Array(n); let o = 0;
   for (const x of samples) { const L = x.size + 7; out.set([0xFF, 0xF1, ((ot - 1) << 6) | (fi << 2) | (ch >> 2), ((ch & 3) << 6) | (L >> 11), (L >> 3) & 0xFF, ((L & 7) << 5) | 0x1F, 0xFC], o); out.set(x.data, o + 7); o += L; }
-  const ab = await decodeWith(audioCtx(), out.buffer);
-  let a = mixDown(ab);
+  const ab = await decodeWith(ctx, out.buffer);
   // calage : liste d'édition (début de la piste son) et décalage du premier échantillon
   const ts = trak.mdia.mdhd.timescale; let lead = samples[0].cts / ts, skip = 0;
   try { const el = trak.edts.elst.entries; let tt = 0; for (const e of el) { if (e.media_time === -1) tt += e.segment_duration / info.timescale; else { skip = e.media_time / ts; break; } } lead += tt; } catch (e) {}
-  const pre = Math.round(Math.max(0, lead - skip) * 16000), cut = Math.round(Math.max(0, skip - lead) * 16000);
+  return { ab, offset: lead - skip, info, t };
+}
+async function extractAac(buf) {
+  const { ab, offset } = await aacBuffer(buf, audioCtx());
+  let a = mixDown(ab);
+  const pre = Math.round(Math.max(0, offset) * 16000), cut = Math.round(Math.max(0, -offset) * 16000);
   if (cut) a = a.subarray(cut);
   if (pre) { const z = new Float32Array(pre + a.length); z.set(a, pre); a = z; }
   return a;
@@ -883,6 +909,11 @@ $('goExp').onclick = async () => {
   cv.width = W; cv.height = H; const cx = cv.getContext('2d', { alpha: false }); cx.imageSmoothingQuality = 'high';
   await document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).catch(() => {});
   await tap.ready;
+  // Le son de l'export vient du fichier lui-même (décodé), pas de la lecture : plus fiable sur iPhone
+  let abuf = null;
+  try { const fb = await window.__file.arrayBuffer(); try { abuf = { ab: await decodeWith(tap.ctx, fb.slice(0)), offset: 0 }; } catch { abuf = await aacBuffer(fb, tap.ctx); } } catch (e) { console.warn('son export', e); }
+  // le son de la lecture est coupé (gain 0) mais reste branché, sinon la vidéo cachée n'avance pas
+  if (abuf) { try { tap.src.disconnect(); const g = tap.ctx.createGain(); g.gain.value = 0; tap.src.connect(g); g.connect(tap.ctx.destination); } catch {} }
   if (xv.readyState < 2) await new Promise(r => { xv.addEventListener('loadeddata', r, { once: true }); setTimeout(r, 4000); });
   await seekTo(xv, 0);
   const XD = isFinite(xv.duration) ? xv.duration : dur();
@@ -902,10 +933,13 @@ $('goExp').onclick = async () => {
   const done = new Promise(r => { rec.onstop = r; });
   draw(); rec.start(1000);
   try { await tap.ctx.resume(); } catch {}
-  try { await xv.play(); } catch { exporting.cancel = true; toast("La lecture a été bloquée par l'iPhone : touche à nouveau « Créer la vidéo ».", 5000); }
+  let bs = null;
+  try { await xv.play();
+    if (abuf) { bs = tap.ctx.createBufferSource(); bs.buffer = abuf.ab; bs.connect(tap.dest); const tt = xv.currentTime - abuf.offset; if (tt >= 0) bs.start(0, tt); else bs.start(tap.ctx.currentTime - tt); }
+  } catch { exporting.cancel = true; toast("La lecture a été bloquée par l'iPhone : touche à nouveau « Créer la vidéo ».", 5000); }
   if (xv.requestVideoFrameCallback) xv.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
   await new Promise(r => { const f = () => { if (xv.ended || exporting.cancel || (xv.paused && xv.currentTime > 0.2)) r(); else setTimeout(f, 200); }; f(); });
-  draw(); xv.pause(); rec.stop(); await done; tap.done(); closeAudio();
+  draw(); xv.pause(); try { if (bs) bs.stop(); } catch {} rec.stop(); await done; tap.done(); closeAudio();
   const cancelled = exporting.cancel; exporting = null; $('goExp').disabled = false; $('expProg').classList.add('hide');
   if (cancelled) { toast('Export arrêté'); return; }
   const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
