@@ -118,13 +118,14 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
   <section class="empty" id="empty">
     <div class="phone" aria-hidden="true"><div class="face"></div><div class="body"></div><div class="pcap">Ma routine <b>du matin</b></div></div>
     <h2>Des sous-titres qui claquent, en deux minutes</h2>
+    <p class="note" style="margin:0">Version 1.8</p>
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 1.8. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -135,6 +136,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
         <button class="round" id="play" aria-label="Lecture"><svg viewBox="0 0 24 24" fill="currentColor"><path id="playIco" d="M7 4l13 8-13 8z"/></svg></button>
         <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position dans la vidéo">
         <span class="time" id="tm">0:00 / 0:00</span>
+        <button class="round" id="snd" aria-label="Son" style="background:var(--pink);color:#fff"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a4.5 4.5 0 010 7M18.5 6a8 8 0 010 12" stroke="currentColor" stroke-width="2" fill="none"/><path d="M4 9h4l5-4v14l-5-4H4z"/></svg></button>
       </div>
     </div>
 
@@ -469,6 +471,8 @@ function updTime() { $('tm').textContent = fmt0(vid.currentTime) + ' / ' + fmt0(
 let seeking = false;
 $('seek').addEventListener('input', e => { seeking = true; vid.currentTime = e.target.value / 1000 * dur(); });
 $('seek').addEventListener('change', () => { seeking = false; });
+$('snd').onclick = () => { playbackSession(); vid.muted = false; vid.volume = 1; if (!exporting && !$('goAuto').disabled) closeAudio(); if (vid.paused) vid.play().catch(() => {}); toast('Son activé. Monte le volume avec les boutons du téléphone.', 2500); };
+vid.addEventListener('play', () => { playbackSession(); if (vid.muted) vid.muted = false; });
 $('play').onclick = () => { if (exporting) return; vid.paused ? vid.play().catch(() => {}) : vid.pause(); };
 
 /* ---------- import ---------- */
@@ -567,15 +571,19 @@ function onAsr(m) {
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=1.8', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.8'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=1.8'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
 function autoBusy(b) { $('goAuto').disabled = b; $('autoProg').classList.toggle('hide', !b && !$('autoMsg').textContent.startsWith('Erreur')); }
 // Le son de l'aperçu passe toujours directement par la vidéo (il marche même iPhone en mode silencieux).
 // Pour enregistrer ou écouter le son, on utilise une copie cachée de la vidéo, jamais l'aperçu.
+// iPhone : le son des vidéos doit sortir même en mode silencieux et même après l'utilisation du moteur audio
+function playbackSession() { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {} }
+playbackSession();
+function closeAudio() { try { if (ac) ac.close(); } catch {} ac = null; playbackSession(); }
 function audioCtx() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!ac) ac = new AC();
@@ -679,9 +687,9 @@ $('goAuto').onclick = async () => {
   try { audio = await decodeAudio(window.__file); }
   catch (e) {
     try { audio = await captureAudio(tap); }
-    catch (e2) { tap.done(); autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
+    catch (e2) { tap.done(); closeAudio(); autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
   }
-  tap.done();
+  tap.done(); closeAudio();
   autoT0 = performance.now();
   asrSend({ type: 'run', audio, language: $('lang').value }, [audio.buffer]);
 };
@@ -897,7 +905,7 @@ $('goExp').onclick = async () => {
   try { await xv.play(); } catch { exporting.cancel = true; toast("La lecture a été bloquée par l'iPhone : touche à nouveau « Créer la vidéo ».", 5000); }
   if (xv.requestVideoFrameCallback) xv.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
   await new Promise(r => { const f = () => { if (xv.ended || exporting.cancel || (xv.paused && xv.currentTime > 0.2)) r(); else setTimeout(f, 200); }; f(); });
-  draw(); xv.pause(); rec.stop(); await done; tap.done();
+  draw(); xv.pause(); rec.stop(); await done; tap.done(); closeAudio();
   const cancelled = exporting.cancel; exporting = null; $('goExp').disabled = false; $('expProg').classList.add('hide');
   if (cancelled) { toast('Export arrêté'); return; }
   const type = (rec.mimeType || mime || 'video/webm').split(';')[0];
