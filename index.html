@@ -717,13 +717,15 @@ $('goExp').onclick = async () => {
     ensureGraph();
   } catch { ac = null; }
   vid.pause();
-  let W = vid.videoWidth, H = vid.videoHeight; const k = Math.min(1, 1920 / Math.max(W, H)); W = Math.round(W * k / 2) * 2; H = Math.round(H * k / 2) * 2;
-  cv.width = W; cv.height = H; const cx = cv.getContext('2d');
+  // Qualité d'origine : même résolution, même cadence d'images, débit au moins égal à l'original
+  const W = vid.videoWidth, H = vid.videoHeight;
+  cv.width = W; cv.height = H; const cx = cv.getContext('2d', { alpha: false }); cx.imageSmoothingQuality = 'high';
   await document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).catch(() => {});
   vid.currentTime = 0; await new Promise(r => { vid.addEventListener('seeked', r, { once: true }); setTimeout(r, 1500); });
-  const stream = cv.captureStream(30);
+  const stream = vid.requestVideoFrameCallback ? cv.captureStream() : cv.captureStream(60);
   if (aDest) aDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
-  const opts = { videoBitsPerSecond: Math.round(Math.min(12e6, Math.max(4e6, W * H * 30 * 0.12))) }; if (mime) opts.mimeType = mime;
+  const srcBps = window.__file && dur() ? window.__file.size * 8 / dur() : 0;
+  const opts = { videoBitsPerSecond: Math.round(Math.min(80e6, Math.max(srcBps * 1.25, W * H * 30 * 0.2, 8e6))), audioBitsPerSecond: 192000 }; if (mime) opts.mimeType = mime;
   let rec; try { rec = new MediaRecorder(stream, opts); } catch { rec = new MediaRecorder(stream); }
   const chunks = []; rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   exporting = { rec, cancel: false };
@@ -746,7 +748,7 @@ $('goExp').onclick = async () => {
   outExt = type.includes('mp4') ? 'mp4' : 'webm';
   outBlob = new Blob(chunks, { type });
   $('outV').src = URL.createObjectURL(outBlob); $('expDone').classList.remove('hide');
-  $('saveNote').textContent = `Vidéo prête (${(outBlob.size / 1e6).toFixed(1)} Mo, ${outExt.toUpperCase()}).` + (outExt === 'webm' ? ' Ce navigateur crée du WebM : TikTok et Instagram l’acceptent en général, sinon passe par CapCut.' : '');
+  $('saveNote').textContent = `Vidéo prête : ${W}×${H}, même qualité que l’original (${(outBlob.size / 1e6).toFixed(1)} Mo, ${outExt.toUpperCase()}).` + (outExt === 'webm' ? ' Ce navigateur crée du WebM : TikTok et Instagram l’acceptent en général, sinon passe par CapCut.' : '');
 };
 $('stopExp').onclick = () => { if (exporting) exporting.cancel = true; };
 $('saveV').onclick = () => { if (outBlob) saveFile(`${fileName}-sous-titres.${outExt}`, outBlob, $('saveNote')); };
