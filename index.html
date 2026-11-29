@@ -456,7 +456,12 @@ function drawOv() {
 }
 const ro = new ResizeObserver(() => drawOv()); ro.observe($('vwrap'));
 function loop() { drawOv(); updTime(); if (!vid.paused) requestAnimationFrame(loop); }
-vid.addEventListener('play', () => { $('playIco').setAttribute('d', 'M6 4h4v16H6zM14 4h4v16h-4z'); requestAnimationFrame(loop); });
+// Sur iPhone, iOS met en pause le moteur audio (changement d'écran, appli en arrière-plan) :
+// on le relance à chaque lecture et à chaque toucher, sinon la vidéo joue sans le son.
+const wakeAudio = () => { try { if (ac && ac.state !== 'running') ac.resume().catch(() => {}); } catch {} };
+document.addEventListener('pointerdown', wakeAudio, true); document.addEventListener('touchend', wakeAudio, true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeAudio(); });
+vid.addEventListener('play', () => { wakeAudio(); $('playIco').setAttribute('d', 'M6 4h4v16H6zM14 4h4v16h-4z'); requestAnimationFrame(loop); });
 vid.addEventListener('pause', () => { $('playIco').setAttribute('d', 'M7 4l13 8-13 8z'); drawOv(); });
 vid.addEventListener('seeked', () => { drawOv(); updTime(); });
 vid.addEventListener('loadeddata', () => { drawOv(); updTime(); });
