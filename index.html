@@ -221,6 +221,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
             <label class="sw"><input type="checkbox" id="sBox"> Fond derrière le texte</label>
             <label class="sw"><input type="checkbox" id="sShadow"> Ombre</label>
             <label class="sw"><input type="checkbox" id="sPop"> Animation « pop »</label>
+            <label class="sw"><input type="checkbox" id="sOne"> Toujours sur une seule ligne</label>
             <label class="sw"><input type="checkbox" id="sEmoji"> Afficher les emojis</label>
           </div>
           <p class="note">Astuce TikTok / Reels : garde les sous-titres entre le milieu et les deux tiers de l'écran, le bas est caché par la légende et les boutons.</p>
@@ -282,7 +283,7 @@ const PRESETS = {
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
 let st = Object.assign({ preset: 'pop', wid: 0.84 }, PRESETS.pop, store.get('st-style') || {});
-if (!st.wid) st.wid = 0.84;
+if (!st.wid) st.wid = 0.84; if (st.oneLine === undefined) st.oneLine = true;
 if (!st.kwc) st.kwc = '#3dff9a'; if (st.emoji === undefined) st.emoji = true;
 let caps = [], hist = [], fileKey = '', fileName = 'video', outBlob = null, outExt = 'mp4', exporting = null;
 let uid = 1;
@@ -383,12 +384,19 @@ function drawCaps(ctx, W, H, t, force) {
   ctx.save();
   ctx.font = `${fontW(st.font)} ${fs}px "${st.font}"`; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   const sp = ctx.measureText(' ').width, maxW = W * (st.wid || 0.84);
-  const lines = []; let line = [], lw = 0;
+  let lines = []; let line = [], lw = 0;
   for (const w of words) { w.w = ctx.measureText(w.t).width * (w.kw ? 1.18 : 1); const add = (line.length ? sp : 0) + w.w; if (line.length && lw + add > maxW) { lines.push({ ws: line, w: lw }); line = []; lw = 0; } lw += (line.length ? sp : 0) + w.w; line.push(w); }
   if (line.length) lines.push({ ws: line, w: lw });
+  // Une seule ligne : si le sous-titre est trop long, ses morceaux s'affichent l'un après l'autre, au rythme de la voix
+  let t0 = c.s, fit = 1;
+  if (st.oneLine !== false) {
+    if (lines.length > 1) { let li = 0; lines.forEach((ln, i) => { if (t >= ln.ws[0].s - 0.001) li = i; }); if (li > 0) t0 = lines[li].ws[0].s; lines = [lines[li]]; }
+    if (lines[0] && lines[0].w > maxW) fit = maxW / lines[0].w;
+  }
   const lh = fs * (st.font === 'Pacifico' ? 1.45 : 1.15), total = lh * lines.length;
   const cy = Math.min(Math.max(st.y * H, total / 2 + fs * 0.4), H - total / 2 - fs * 0.4);
-  if (st.pop) { const a = t - c.s, k = a < 0.14 ? 0.82 + 0.18 * Math.sin(a / 0.14 * Math.PI / 2) : 1; ctx.translate(W / 2, cy); ctx.scale(k, k); ctx.translate(-W / 2, -cy); }
+  if (fit < 1) { ctx.translate(W / 2, cy); ctx.scale(fit, fit); ctx.translate(-W / 2, -cy); }
+  if (st.pop) { const a = t - t0, k = a < 0.14 ? 0.82 + 0.18 * Math.sin(a / 0.14 * Math.PI / 2) : 1; ctx.translate(W / 2, cy); ctx.scale(k, k); ctx.translate(-W / 2, -cy); }
   let active = -1; words.forEach((w, i) => { if (t >= w.s) active = i; });
   const pad = fs * 0.28;
   lines.forEach((ln, li) => {
@@ -643,8 +651,8 @@ function renderPresets() {
   document.querySelectorAll('.pre').forEach(b => b.classList.toggle('sel', (b.dataset.k || 'm' + b.dataset.m) === st.preset));
 }
 renderPresets();
-$('presets').onclick = e => { const b = e.target.closest('.pre'); if (!b) return; const mine = (store.get('st-mine') || [])[+b.dataset.m]; st = Object.assign({ wid: 0.84 }, b.dataset.m != null ? mine : PRESETS[b.dataset.k], { preset: b.dataset.k || 'm' + b.dataset.m }); syncStyle(); styleChanged(); };
-const SMAP = { sFont: 'font', sHl: 'hl', sSize: 'size', sY: 'y', sStroke: 'stroke', sColor: 'color', sHlc: 'hlc', sStrokeC: 'strokeC', sWid: 'wid', sBoxC: 'boxC', sKwc: 'kwc', sEmoji: 'emoji', sUpper: 'upper', sBox: 'box', sShadow: 'shadow', sPop: 'pop' };
+$('presets').onclick = e => { const b = e.target.closest('.pre'); if (!b) return; const mine = (store.get('st-mine') || [])[+b.dataset.m]; const keep = { y: st.y, wid: st.wid || 0.84, oneLine: st.oneLine !== false }; st = Object.assign({}, b.dataset.m != null ? mine : PRESETS[b.dataset.k], keep, { preset: b.dataset.k || 'm' + b.dataset.m }); syncStyle(); styleChanged(); };
+const SMAP = { sFont: 'font', sHl: 'hl', sSize: 'size', sY: 'y', sStroke: 'stroke', sColor: 'color', sHlc: 'hlc', sStrokeC: 'strokeC', sWid: 'wid', sBoxC: 'boxC', sKwc: 'kwc', sOne: 'oneLine', sEmoji: 'emoji', sUpper: 'upper', sBox: 'box', sShadow: 'shadow', sPop: 'pop' };
 function syncStyle() {
   for (const [id, k] of Object.entries(SMAP)) { const el = $(id); if (el.type === 'checkbox') el.checked = !!st[k]; else el.value = st[k]; }
   document.querySelectorAll('.pre').forEach(b => b.classList.toggle('sel', (b.dataset.k || 'm' + b.dataset.m) === st.preset));
@@ -676,7 +684,7 @@ $('guides').addEventListener('change', drawOv);
   const end = () => { if (!start) return; const tapped = !start.moved; start = null; if (dragging) { dragging = false; showGuides(900); toast('Hauteur enregistrée', 1200); } else if (tapped) $('play').click(); };
   wr.addEventListener('pointerup', end); wr.addEventListener('pointercancel', end);
 }
-for (const [id, k] of Object.entries(SMAP)) $(id).addEventListener('input', e => { const el = e.target; st[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value; st.preset = ''; syncStyle(); styleChanged(); });
+for (const [id, k] of Object.entries(SMAP)) $(id).addEventListener('input', e => { const el = e.target; st[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value; syncStyle(); styleChanged(); });
 function styleChanged() { store.set('st-style', st); document.fonts.load(`${fontW(st.font)} 40px "${st.font}"`).then(drawOv, drawOv); drawOv(); }
 syncStyle(); document.fonts.ready.then(drawOv);
 
