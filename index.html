@@ -124,7 +124,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 1.7.1. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 3.0. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -163,13 +163,19 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
               <select id="nwA"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option value="8">Phrase</option></select>
             </label>
           </div>
+          <div class="card" id="keyCard" style="padding:10px;margin:0">
+            <label class="f">Clé OpenAI (reconnaissance de la voix en ligne, très précise)
+              <input type="password" id="oaKey" placeholder="sk-…" autocomplete="off" autocapitalize="off" spellcheck="false">
+            </label>
+            <p class="note" id="keyNote" style="margin:4px 0 0">Colle ta clé une seule fois : elle reste sur ce téléphone. Sans clé, l'appli utilise la reconnaissance du téléphone, moins précise.</p>
+          </div>
           <div class="row"><label class="sw"><input type="checkbox" id="autoEmo" checked> Ajouter des emojis</label><label class="sw"><input type="checkbox" id="autoKw" checked> Mettre les mots clés en avant</label></div>
           <button class="btn main" id="goAuto">Générer les sous-titres</button>
           <div id="autoProg" class="hide" style="display:grid;gap:6px">
             <div class="note" id="autoMsg">Préparation…</div>
             <div class="bar"><i id="autoBar"></i></div>
           </div>
-          <p class="note">La première fois, l'appli télécharge le modèle de reconnaissance vocale (environ 100 Mo, gardé ensuite). Mieux vaut être en wifi. Ensuite, compte à peu près le temps de la vidéo.</p>
+          <p class="note">Avec la clé, compte quelques secondes et environ 1 centime par minute de vidéo. Les sous-titres s'affichent toujours sur une seule ligne, calés sur chaque mot.</p>
         </div>
 
         <div class="card hide" id="handCard">
@@ -405,6 +411,8 @@ function drawCaps(ctx, W, H, t, force) {
   // Une seule ligne : si le sous-titre est trop long, ses morceaux s'affichent l'un après l'autre, au rythme de la voix
   let t0 = c.s, fit = 1;
   if (st.oneLine !== false) {
+    // d'abord on réduit un peu la taille pour garder tout le sous-titre sur une ligne
+    if (lines.length > 1) { const all = words.reduce((a, w, i) => a + w.w + (i ? sp : 0), 0); if (all * 0.68 <= maxW) { lines = [{ ws: words, w: all }]; } }
     if (lines.length > 1) { let li = 0; lines.forEach((ln, i) => { if (t >= ln.ws[0].s - 0.001) li = i; }); if (li > 0) t0 = lines[li].ws[0].s; lines = [lines[li]]; }
     if (lines[0] && lines[0].w > maxW) fit = maxW / lines[0].w;
   }
@@ -567,9 +575,9 @@ function onAsr(m) {
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=1.7.1', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.7.1'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=3.0', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=3.0'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=1.7.1'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=3.0'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
@@ -688,8 +696,57 @@ $('goAuto').onclick = async () => {
   }
   tap.done();
   autoT0 = performance.now();
+  const key = ($('oaKey').value || '').trim();
+  if (key) { try { autoDone(await onlineWords(audio, key)); } catch (e) { autoBusy(false); $('autoMsg').textContent = 'Erreur : ' + e.message; $('autoProg').classList.remove('hide'); } return; }
   asrSend({ type: 'run', audio, language: $('lang').value }, [audio.buffer]);
 };
+/* ---------- reconnaissance en ligne (OpenAI) ---------- */
+const ISO = { french: 'fr', english: 'en', spanish: 'es', italian: 'it', german: 'de', portuguese: 'pt', arabic: 'ar' };
+$('oaKey').value = store.get('oa-key') || '';
+$('oaKey').addEventListener('change', () => { const k = $('oaKey').value.trim(); if (k) store.set('oa-key', k); else localStorage.removeItem('oa-key'); toast(k ? 'Clé enregistrée sur ce téléphone' : 'Clé effacée'); });
+function wavOf(a) {
+  const n = a.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  let peak = 0; for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(a[i]));
+  const g = peak > 0 ? Math.min(8, 0.95 / peak) : 1;
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, a[i] * g)) * 32767, true);
+  return new Blob([b], { type: 'audio/wav' });
+}
+// Les mots renvoyés n'ont pas de ponctuation : on la reprend du texte des phrases
+function punctuate(words, segs) {
+  const norm = x => x.toLowerCase().normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '');
+  const toks = segs.flatMap(g => (g.text || '').trim().split(/\s+/).filter(Boolean));
+  let j = 0;
+  return words.map(w => {
+    const nw = norm(w.word);
+    for (let k = j; k < Math.min(toks.length, j + 4); k++) if (norm(toks[k]) === nw) { j = k + 1; return { t: toks[k], s: w.start, e: w.end }; }
+    return { t: w.word.trim(), s: w.start, e: w.end };
+  }).filter(w => w.t);
+}
+async function onlineWords(audio, key) {
+  const D = audio.length / 16000;
+  if (D > 780) throw new Error('vidéo trop longue pour un envoi (13 minutes maximum).');
+  $('autoMsg').textContent = 'Envoi du son pour la reconnaissance…'; $('autoBar').style.width = '30%';
+  const fd = new FormData();
+  fd.append('file', wavOf(audio), 'son.wav'); fd.append('model', 'whisper-1'); fd.append('response_format', 'verbose_json');
+  fd.append('timestamp_granularities[]', 'word'); fd.append('timestamp_granularities[]', 'segment');
+  const lg = ISO[$('lang').value]; if (lg) fd.append('language', lg);
+  let r;
+  try { r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd }); }
+  catch (e) { throw new Error("pas de connexion internet, ou le service ne répond pas. Réessaie en wifi."); }
+  $('autoBar').style.width = '90%';
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const m = (j.error && (j.error.code || j.error.message)) || r.status;
+    if (r.status === 401) throw new Error("la clé OpenAI n'est pas bonne. Recopie-la en entier.");
+    if (/quota|billing/i.test(m)) throw new Error("le crédit OpenAI est épuisé. Ajoute du crédit dans « Billing ».");
+    throw new Error('le service a refusé (' + m + ').');
+  }
+  // on enlève les mots inventés après la fin du son
+  const ws = punctuate((j.words || []).filter(w => w.start < D - 0.05), j.segments || []);
+  return ws.map(w => ({ t: w.t, s: Math.max(0, w.s), e: Math.min(D, Math.max(w.e, w.s + 0.08)) }));
+}
 let autoT0 = 0;
 function autoDone(words) {
   autoBusy(false);
