@@ -124,7 +124,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 1.7. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 1.7.1. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -567,9 +567,9 @@ function onAsr(m) {
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=1.7', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.7'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=1.7.1', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=1.7.1'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=1.7'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=1.7.1'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
@@ -643,13 +643,17 @@ async function extractAac(buf) {
 }
 async function decodeAudio(file) {
   const buf = await file.arrayBuffer();
+  // le son lu doit couvrir toute la vidéo : sinon on essaie la méthode suivante
+  const D = dur() || 0, full = a => !D || a.length / 16000 >= D - 1.5;
+  let best = null; const keep = a => { if (!best || a.length > best.length) best = a; return full(a); };
   // 1) décodage direct à 16 kHz
-  try { const O = window.OfflineAudioContext || window.webkitOfflineAudioContext; return mixDown(await decodeWith(new O(1, 16000, 16000), buf.slice(0))); } catch (e) {}
+  try { const O = window.OfflineAudioContext || window.webkitOfflineAudioContext; const a = mixDown(await decodeWith(new O(1, 16000, 16000), buf.slice(0))); if (keep(a)) return a; } catch (e) {}
   // 2) extraction de la piste son du fichier (vidéos iPhone)
-  try { return await extractAac(buf); } catch (e) { console.warn('aac ' + (e && e.message || e)); }
+  try { const a = await extractAac(buf); if (keep(a)) return a; } catch (e) { console.warn('aac ' + (e && e.message || e)); }
   // 3) décodage à la fréquence normale de l'appareil
-  try { return mixDown(await decodeWith(audioCtx(), buf.slice(0))); } catch (e) {}
-  throw new Error('decode');
+  try { const a = mixDown(await decodeWith(audioCtx(), buf.slice(0))); if (keep(a)) return a; } catch (e) {}
+  if (best && !D) return best;
+  const err = new Error('decode'); err.partial = best; throw err;
 }
 // 3) secours (vidéos iPhone .mov) : on écoute la vidéo en la lisant une fois
 async function captureAudio(tap) {
@@ -679,7 +683,8 @@ $('goAuto').onclick = async () => {
   try { audio = await decodeAudio(window.__file); }
   catch (e) {
     try { audio = await captureAudio(tap); }
-    catch (e2) { tap.done(); autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; }
+    catch (e2) {
+      if (e.partial && e2.message !== 'interrompu') audio = e.partial; else { tap.done(); autoBusy(false); $('autoMsg').textContent = e2.message === 'interrompu' ? "La lecture a été arrêtée avant la fin. Relance « Générer » et laisse la vidéo jouer jusqu'au bout." : "Erreur : impossible de lire le son de cette vidéo. Tape le texte à la main, ou envoie-moi le modèle du téléphone."; $('autoProg').classList.remove('hide'); return; } }
   }
   tap.done();
   autoT0 = performance.now();

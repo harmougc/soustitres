@@ -94,26 +94,55 @@ function alignWindow(segs, iv, winLen) {
   return out;
 }
 
+// Enlève les boucles inventées par le modèle (« très très très très… »)
+function unloop(txt) {
+  const w = txt.split(/\s+/).filter(Boolean), out = [];
+  for (const x of w) { const n = out.length; if (n >= 2 && out[n - 1].toLowerCase() === x.toLowerCase() && out[n - 2].toLowerCase() === x.toLowerCase()) continue; out.push(x); }
+  return out.join(' ');
+}
+// Transcrit un morceau de son et renvoie les mots calés sur la voix (temps relatifs au morceau)
+async function chunkWords(t, seg, language, sr) {
+  const winLen = seg.length / sr;
+  const res = await t(seg, { language, task: 'transcribe', return_timestamps: true });
+  const segs = [];
+  for (const c of res.chunks || []) {
+    const txt = unloop((c.text || '').trim()); if (!txt) continue;
+    let [s, e] = c.timestamp || [0, null];
+    s = Math.min(s ?? 0, winLen); e = e == null ? Math.min(winLen, s + 2) : Math.min(e, winLen);
+    if (s >= winLen - 0.05) continue; // texte inventé après la fin du son
+    const norm = txt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
+    if (!norm || segs.some(g => g.n === norm)) continue; // répétition inventée par le modèle
+    segs.push({ t: txt, n: norm, s, e: Math.max(e, s + 0.2) });
+  }
+  return alignWindow(segs, voiced(seg, sr), winLen);
+}
+
 async function run({ audio, language }) {
   const t = await load();
   const sr = 16000, wins = windows(audio, sr), words = [];
   post({ type: 'status', text: 'Écoute de la vidéo…' });
   post({ type: 'progress', done: 0, total: wins.length });
   for (let k = 0; k < wins.length; k++) {
-    const [a, b] = wins[k], off = a / sr, winLen = (b - a) / sr;
+    const [a, b] = wins[k], off = a / sr;
     const seg = audio.subarray(a, b);
-    const res = await t(seg, { language, task: 'transcribe', return_timestamps: true });
-    const segs = [];
-    for (const c of res.chunks || []) {
-      const txt = (c.text || '').trim(); if (!txt) continue;
-      let [s, e] = c.timestamp || [0, null];
-      s = Math.min(s ?? 0, winLen); e = e == null ? Math.min(winLen, s + 2) : Math.min(e, winLen);
-      if (s >= winLen - 0.05) continue; // texte inventé après la fin du son
-      const norm = txt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
-      if (segs.some(g => g.n === norm)) continue; // répétition inventée par le modèle
-      segs.push({ t: txt, n: norm, s, e: Math.max(e, s + 0.2) });
+    let ws = await chunkWords(t, seg, language, sr);
+    // rattrapage : un passage où l'on parle mais où le modèle n'a rien écrit est réécouté seul
+    const covered = (x, y) => ws.some(w => w.e > x - 0.3 && w.s < y + 0.3);
+    const iv = voiced(seg, sr), holes = [];
+    for (const [x, y] of iv) {
+      if (covered(x, y)) continue;
+      const h = holes[holes.length - 1];
+      if (h && x - h[1] < 0.6) h[1] = y; else holes.push([x, y]);
     }
-    for (const w of alignWindow(segs, voiced(seg, sr), winLen)) words.push({ t: w.t, s: w.s + off, e: w.e + off });
+    for (const [x, y] of holes) {
+      if (y - x < 1.2) continue;
+      const x0 = Math.max(0, x - 0.3), y0 = Math.min(seg.length / sr, y + 0.3);
+      const extra = await chunkWords(t, seg.subarray(Math.floor(x0 * sr), Math.floor(y0 * sr)), language, sr);
+      if (extra.length > (y0 - x0) * 5 + 2) continue; // trop de mots pour la durée : texte inventé
+      ws = ws.concat(extra.map(w => ({ t: w.t, s: w.s + x0, e: w.e + x0 })));
+    }
+    ws.sort((p, q) => p.s - q.s);
+    for (const w of ws) words.push({ t: w.t, s: w.s + off, e: w.e + off });
     post({ type: 'progress', done: k + 1, total: wins.length });
   }
   post({ type: 'done', words });
