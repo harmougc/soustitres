@@ -22,28 +22,12 @@ globalThis.fetch = async (input, init) => {
   return new Response(r.body.pipeThrough(ts), { status: r.status, statusText: r.statusText, headers: r.headers });
 };
 
-let asr = null;
-async function load() {
-  if (asr) return asr;
+const pipes = {};
+async function load(model) {
+  if (pipes[model]) return pipes[model];
   post({ type: 'status', text: 'Chargement du modèle de reconnaissance vocale…' });
-  asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { dtype: 'q8', device: 'wasm' });
-  return asr;
-}
-
-// Coupe l'audio en fenêtres de 20 à 28 s, au moment le plus silencieux
-function windows(a, sr) {
-  const out = []; let start = 0;
-  const minL = 20 * sr, maxL = 28 * sr, hop = Math.floor(sr * 0.05);
-  while (a.length - start > maxL) {
-    let best = start + maxL, bestE = Infinity;
-    for (let i = start + minL; i < start + maxL - hop; i += hop) {
-      let e = 0; for (let j = i; j < i + hop; j++) e += a[j] * a[j];
-      if (e < bestE) { bestE = e; best = i + (hop >> 1); }
-    }
-    out.push([start, best]); start = best;
-  }
-  out.push([start, a.length]);
-  return out;
+  pipes[model] = await pipeline('automatic-speech-recognition', model, { dtype: 'q8', device: 'wasm' });
+  return pipes[model];
 }
 
 // Détection de la voix : on repère, par tranches de 20 ms, les moments où quelqu'un parle
@@ -94,28 +78,41 @@ function alignWindow(segs, iv, winLen) {
   return out;
 }
 
-async function run({ audio, language }) {
-  const t = await load();
-  const sr = 16000, wins = windows(audio, sr), words = [];
-  post({ type: 'status', text: 'Écoute de la vidéo…' });
-  post({ type: 'progress', done: 0, total: wins.length });
-  for (let k = 0; k < wins.length; k++) {
-    const [a, b] = wins[k], off = a / sr, winLen = (b - a) / sr;
-    const seg = audio.subarray(a, b);
-    const res = await t(seg, { language, task: 'transcribe', return_timestamps: true });
-    const segs = [];
-    for (const c of res.chunks || []) {
-      const txt = (c.text || '').trim(); if (!txt) continue;
-      let [s, e] = c.timestamp || [0, null];
-      s = Math.min(s ?? 0, winLen); e = e == null ? Math.min(winLen, s + 2) : Math.min(e, winLen);
-      if (s >= winLen - 0.05) continue; // texte inventé après la fin du son
-      const norm = txt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
-      if (segs.some(g => g.n === norm)) continue; // répétition inventée par le modèle
-      segs.push({ t: txt, n: norm, s, e: Math.max(e, s + 0.2) });
-    }
-    for (const w of alignWindow(segs, voiced(seg, sr), winLen)) words.push({ t: w.t, s: w.s + off, e: w.e + off });
-    post({ type: 'progress', done: k + 1, total: wins.length });
+function cleanSegs(chunks, off, maxT) {
+  const segs = [];
+  for (const c of chunks || []) {
+    const txt = (c.text || '').trim(); if (!txt) continue;
+    let [s, e] = c.timestamp || [0, null];
+    s = (s ?? 0) + off; e = e == null ? Math.min(maxT, s + 2) : Math.min(e + off, maxT);
+    if (s >= maxT - 0.05) continue; // texte inventé après la fin du son
+    const norm = txt.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
+    if (segs.length && segs[segs.length - 1].n === norm) continue; // répétition inventée par le modèle
+    segs.push({ t: txt, n: norm, s, e: Math.max(e, s + 0.2) });
   }
+  return segs;
+}
+async function transcribe(t, a, language) {
+  // découpage automatique en morceaux de 30 s qui se chevauchent : toute la durée est transcrite
+  return t(a, { language, task: 'transcribe', return_timestamps: true, chunk_length_s: 30, stride_length_s: 5 });
+}
+async function run({ audio, language, model }) {
+  const t = await load(model || 'Xenova/whisper-small');
+  const sr = 16000, total = audio.length / sr;
+  post({ type: 'status', text: 'Écoute de la vidéo…' });
+  post({ type: 'listen', total });
+  let segs = cleanSegs((await transcribe(t, audio, language)).chunks, 0, total);
+  const iv = voiced(audio, sr);
+  // Vérification : des passages où l'on parle mais sans texte ? On les retranscrit à part.
+  const covered = (a, b) => segs.some(g => Math.min(b, g.e + 0.5) - Math.max(a, g.s - 0.5) > 0);
+  const holes = []; for (const [a, b] of iv) if (!covered(a, b)) { const h = holes[holes.length - 1]; if (h && a - h[1] < 1.5) h[1] = b; else holes.push([a, b]); }
+  for (const [a, b] of holes) {
+    if (b - a < 1.2) continue;
+    post({ type: 'status', text: 'Vérification des passages manqués…' });
+    const x = Math.max(0, a - 0.3), y = Math.min(total, b + 0.3);
+    const extra = cleanSegs((await transcribe(t, audio.subarray(Math.floor(x * sr), Math.ceil(y * sr)), language)).chunks, x, y);
+    segs = segs.concat(extra).sort((p, q) => p.s - q.s);
+  }
+  const words = alignWindow(segs, iv, total);
   post({ type: 'done', words });
 }
 

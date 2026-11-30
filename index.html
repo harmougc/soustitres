@@ -118,14 +118,14 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
   <section class="empty" id="empty">
     <div class="phone" aria-hidden="true"><div class="face"></div><div class="body"></div><div class="pcap">Ma routine <b>du matin</b></div></div>
     <h2>Des sous-titres qui claquent, en deux minutes</h2>
-    <p class="note" style="margin:0">Version 2.1</p>
+    <p class="note" style="margin:0">Version 2.2</p>
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 2.1. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 2.2. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -165,6 +165,9 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
                 <option value="french" selected>Français</option><option value="english">Anglais</option><option value="spanish">Espagnol</option><option value="italian">Italien</option><option value="german">Allemand</option><option value="portuguese">Portugais</option><option value="arabic">Arabe</option>
               </select>
             </label>
+            <label class="f">Précision
+              <select id="model"><option value="Xenova/whisper-small" selected>Maximale (conseillé)</option><option value="Xenova/whisper-base">Rapide</option></select>
+            </label>
             <label class="f">Mots par sous-titre
               <select id="nwA"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option value="8">Phrase</option></select>
             </label>
@@ -175,7 +178,7 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
             <div class="note" id="autoMsg">Préparation…</div>
             <div class="bar"><i id="autoBar"></i></div>
           </div>
-          <p class="note">La première fois, l'appli télécharge le modèle de reconnaissance vocale (environ 100 Mo, gardé ensuite). Mieux vaut être en wifi. Ensuite, compte à peu près le temps de la vidéo.</p>
+          <p class="note">La première fois, l'appli télécharge le modèle de reconnaissance vocale (environ 270 Mo en précision maximale, 120 Mo en rapide ; gardé ensuite). Mieux vaut être en wifi. Compte ensuite 2 à 4 fois la durée de la vidéo en précision maximale.</p>
         </div>
 
         <div class="card hide" id="handCard">
@@ -587,19 +590,20 @@ const pickMode = m => { $('modeAuto').classList.toggle('sel', m === 'a'); $('mod
 $('modeAuto').onclick = () => pickMode('a'); $('modeHand').onclick = () => pickMode('h');
 
 /* ---------- automatique ---------- */
-let worker = null, direct = null, dl = {};
+let worker = null, direct = null, dl = {}, listenT = 0;
 function onAsr(m) {
-  if (m.type === 'dl') { dl[m.url] = m; const L = Object.values(dl).reduce((a, x) => a + x.loaded, 0), T = 101e6; $('autoMsg').textContent = `Téléchargement du modèle… ${Math.round(L / 1e6)} Mo sur environ 100`; $('autoBar').style.width = Math.min(100, L / T * 100) + '%'; }
-  else if (m.type === 'status') { $('autoMsg').textContent = m.text; }
+  if (m.type === 'dl') { dl[m.url] = m; const L = Object.values(dl).reduce((a, x) => a + x.loaded, 0), T = /small/.test($('model').value) ? 275e6 : 101e6; $('autoMsg').textContent = `Téléchargement du modèle… ${Math.round(L / 1e6)} Mo sur environ ${Math.round(T / 1e6)}`; $('autoBar').style.width = Math.min(100, L / T * 100) + '%'; }
+  else if (m.type === 'status') { if (/Vérification/.test(m.text)) clearInterval(listenT); $('autoMsg').textContent = m.text; }
+  else if (m.type === 'listen') { clearInterval(listenT); const t0 = performance.now(), est = m.total * (/small/.test($('model').value) ? 2.5 : 0.8) * 1000 + 3000; listenT = setInterval(() => { const p = Math.min(0.95, (performance.now() - t0) / est); $('autoMsg').textContent = `Écoute de la vidéo… ${Math.round(p * 100)} %`; $('autoBar').style.width = (p * 100) + '%'; }, 500); }
   else if (m.type === 'progress') { $('autoMsg').textContent = `Écoute de la vidéo… ${m.done}/${m.total}`; $('autoBar').style.width = (m.done / m.total * 100) + '%'; }
-  else if (m.type === 'done') { autoDone(m.words); }
-  else if (m.type === 'error') { autoBusy(false); $('autoMsg').textContent = /fetch|network|load|import|Failed/i.test(m.message) ? "Erreur : le modèle de reconnaissance vocale n'a pas pu se télécharger sur cette page. En attendant, utilise « À la main »." : 'Erreur : ' + m.message; $('autoProg').classList.remove('hide'); }
+  else if (m.type === 'done') { clearInterval(listenT); autoDone(m.words); }
+  else if (m.type === 'error') { clearInterval(listenT); autoBusy(false); $('autoMsg').textContent = /fetch|network|load|import|Failed/i.test(m.message) ? "Erreur : le modèle de reconnaissance vocale n'a pas pu se télécharger sur cette page. En attendant, utilise « À la main »." : 'Erreur : ' + m.message; $('autoProg').classList.remove('hide'); }
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=2.1', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=2.1'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=2.2', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=2.2'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=2.1'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=2.2'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
@@ -754,7 +758,7 @@ $('goAuto').onclick = async () => {
   }
   tap.done(); closeAudio();
   autoT0 = performance.now();
-  asrSend({ type: 'run', audio, language: $('lang').value }, [audio.buffer]);
+  dl = {}; asrSend({ type: 'run', audio, language: $('lang').value, model: $('model').value }, [audio.buffer]);
 };
 let autoT0 = 0;
 function autoDone(words) {
