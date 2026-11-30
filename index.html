@@ -118,14 +118,14 @@ input[type=color]{width:52px;height:40px;border:1px solid var(--line);border-rad
   <section class="empty" id="empty">
     <div class="phone" aria-hidden="true"><div class="face"></div><div class="body"></div><div class="pcap">Ma routine <b>du matin</b></div></div>
     <h2>Des sous-titres qui claquent, en deux minutes</h2>
-    <p class="note" style="margin:0">Version 2.2</p>
+    <p class="note" style="margin:0">Version 2.3</p>
     <p>Choisis une vidéo de ta galerie. Les sous-titres se créent depuis ta voix, ou tu les tapes toi-même. Tout reste sur ton téléphone : rien n'est envoyé en ligne.</p>
     <label class="big pink" for="file">Choisir une vidéo</label>
     <input type="file" id="file" accept="video/*" class="hide">
     <section class="histo hide" id="histo">
       <h3>Mes vidéos</h3>
       <div class="hlist" id="hlist"></div>
-      <p class="note">Version 2.2. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
+      <p class="note">Version 2.3. Tes vidéos et leurs sous-titres sont gardés sur ce téléphone uniquement. Ajoute le site à l'écran d'accueil pour qu'iOS ne les efface pas.</p>
     </section>
   </section>
 
@@ -505,7 +505,7 @@ $('play').onclick = () => { if (exporting) return; if (vid.paused) { vid.play().
 function openFile(f, rec) {
   window.__file = f; fileName = f.name.replace(/\.[^.]+$/, '') || 'video'; fileKey = (rec && rec.key) || (f.name + '|' + f.size);
   if (vid.src) URL.revokeObjectURL(vid.src);
-  dropCompanion(); vid.src = URL.createObjectURL(f); vid.load(); setupCompanion(f);
+  dropCompanion(); vid.src = URL.createObjectURL(f); vid.load();
   caps = (rec && rec.caps) || store.get('st-caps:' + fileKey) || []; caps = caps.map(c => ({ ...c, id: uid++ })); hist = []; $('undo').disabled = true;
   if (rec && rec.style) { st = Object.assign({}, st, rec.style); syncStyle(); styleChanged(); }
   outBlob = (rec && rec.out) || null; outFile = null; outExt = (rec && rec.outExt) || 'mp4';
@@ -513,7 +513,8 @@ function openFile(f, rec) {
   $('empty').classList.add('hide'); $('editor').classList.add('on'); $('newv').classList.remove('hide'); $('undo').classList.remove('hide');
   renderList(); if (caps.length && !rec) toast('Sous-titres retrouvés pour cette vidéo');
   projCreated = rec ? rec.created : Date.now(); thumbDone = !!(rec && rec.thumb); curThumb = rec ? rec.thumb : '';
-  if (!rec || !rec.video) saveProject(true);
+  if (!rec || !rec.video) { wantVideo = true; saveKey = fileKey; }
+  flushSave().then(() => setupCompanion(f));
 }
 $('file').addEventListener('change', e => { const f = e.target.files[0]; if (!f) return; if (pendingRec) { const r = pendingRec; pendingRec = null; openFile(f, r); } else openFile(f); });
 
@@ -532,20 +533,28 @@ function makeThumb() {
   try { if (!vid.videoWidth) return ''; const c = document.createElement('canvas'), k = 160 / Math.max(vid.videoWidth, vid.videoHeight); c.width = Math.round(vid.videoWidth * k); c.height = Math.round(vid.videoHeight * k); c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.7); } catch { return ''; }
 }
 vid.addEventListener('loadeddata', () => { if (!thumbDone && fileKey) { setTimeout(() => { curThumb = makeThumb(); thumbDone = !!curThumb; saveProject(); }, 300); } });
-async function saveProject(withVideo) {
-  if (!fileKey || !window.indexedDB) return;
-  clearTimeout(saveT);
-  saveT = setTimeout(async () => {
-    try {
-      const old = await dbGet(fileKey) || {};
-      const rec = { ...old, key: fileKey, name: fileName, created: old.created || projCreated || Date.now(), updated: Date.now(), caps: caps.map(({ id, ...c }) => c), style: { ...st }, thumb: curThumb || old.thumb || '', dur: dur() };
-      // copie réelle du contenu (sur iPhone, garder seulement le fichier choisi ne suffit pas : il devient illisible plus tard)
-      if (withVideo && window.__file && (!old.video || old.videoRef)) { try { rec.video = new Blob([await window.__file.arrayBuffer()], { type: window.__file.type || 'video/mp4' }); rec.videoExt = (window.__file.name.split('.').pop() || 'mp4'); delete rec.videoRef; } catch (e) { rec.video = window.__file; rec.videoRef = true; } }
-      try { await dbPut(rec); } catch (e) { delete rec.video; delete rec.out; await dbPut(rec); toast("Téléphone presque plein : la vidéo d'origine n'a pas été gardée, seuls les sous-titres le sont.", 4500); }
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    } catch (e) { console.warn('historique', e); }
-  }, withVideo ? 0 : 800);
+let wantVideo = false, savingP = Promise.resolve(), saveKey = '';
+async function doSave() {
+  const key = saveKey || fileKey; if (!key) return;
+  const withVideo = wantVideo; wantVideo = false;
+  try {
+    const old = await dbGet(key) || {};
+    const rec = { ...old, key, name: fileName, created: old.created || projCreated || Date.now(), updated: Date.now(), caps: caps.map(({ id, ...c }) => c), style: { ...st }, thumb: curThumb || old.thumb || '', dur: dur() };
+    // copie réelle du contenu (sur iPhone, garder seulement le fichier choisi ne suffit pas : il devient illisible plus tard)
+    if (withVideo && window.__file && (!old.video || old.videoRef)) { try { rec.video = new Blob([await window.__file.arrayBuffer()], { type: window.__file.type || 'video/mp4' }); rec.videoExt = (window.__file.name.split('.').pop() || 'mp4'); delete rec.videoRef; } catch (e) { rec.video = window.__file; rec.videoRef = true; } }
+    try { await dbPut(rec); } catch (e) { delete rec.video; delete rec.out; await dbPut(rec); toast("Téléphone presque plein : la vidéo d'origine n'a pas été gardée, seuls les sous-titres le sont.", 4500); }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  } catch (e) { console.warn('historique', e); }
 }
+function saveProject(withVideo) {
+  if (!fileKey || !window.indexedDB) return Promise.resolve();
+  if (withVideo) wantVideo = true;
+  saveKey = fileKey;
+  clearTimeout(saveT);
+  saveT = setTimeout(() => { savingP = savingP.then(doSave); }, wantVideo ? 0 : 800);
+  return Promise.resolve();
+}
+function flushSave() { clearTimeout(saveT); if (fileKey && window.indexedDB) { saveKey = fileKey; savingP = savingP.then(doSave); } return savingP; }
 async function saveExport() {
   if (!fileKey || !outBlob) return;
   try { const old = await dbGet(fileKey); if (old) { old.out = outBlob; old.outExt = outExt; old.updated = Date.now(); await dbPut(old); } }
@@ -579,7 +588,7 @@ $('hlist').addEventListener('click', async e => {
   }
 });
 let pendingRec = null;
-$('newv').onclick = () => { if (exporting) return; vid.pause(); saveProject(); $('editor').classList.remove('on'); $('empty').classList.remove('hide'); $('newv').classList.add('hide'); $('undo').classList.add('hide'); setTimeout(renderHisto, 900); scrollTo(0, 0); };
+$('newv').onclick = async () => { if (exporting) return; vid.pause(); if (comp) comp.el.pause(); $('editor').classList.remove('on'); $('empty').classList.remove('hide'); $('newv').classList.add('hide'); $('undo').classList.add('hide'); scrollTo(0, 0); await flushSave(); renderHisto(); };
 
 /* ---------- onglets ---------- */
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
@@ -591,19 +600,21 @@ $('modeAuto').onclick = () => pickMode('a'); $('modeHand').onclick = () => pickM
 
 /* ---------- automatique ---------- */
 let worker = null, direct = null, dl = {}, listenT = 0;
+// libère la mémoire du modèle (plusieurs centaines de Mo) dès la fin : indispensable sur iPhone avant l'export
+function freeAsr() { if (worker) { try { worker.terminate(); } catch {} worker = null; } }
 function onAsr(m) {
   if (m.type === 'dl') { dl[m.url] = m; const L = Object.values(dl).reduce((a, x) => a + x.loaded, 0), T = /small/.test($('model').value) ? 275e6 : 101e6; $('autoMsg').textContent = `Téléchargement du modèle… ${Math.round(L / 1e6)} Mo sur environ ${Math.round(T / 1e6)}`; $('autoBar').style.width = Math.min(100, L / T * 100) + '%'; }
   else if (m.type === 'status') { if (/Vérification/.test(m.text)) clearInterval(listenT); $('autoMsg').textContent = m.text; }
   else if (m.type === 'listen') { clearInterval(listenT); const t0 = performance.now(), est = m.total * (/small/.test($('model').value) ? 2.5 : 0.8) * 1000 + 3000; listenT = setInterval(() => { const p = Math.min(0.95, (performance.now() - t0) / est); $('autoMsg').textContent = `Écoute de la vidéo… ${Math.round(p * 100)} %`; $('autoBar').style.width = (p * 100) + '%'; }, 500); }
   else if (m.type === 'progress') { $('autoMsg').textContent = `Écoute de la vidéo… ${m.done}/${m.total}`; $('autoBar').style.width = (m.done / m.total * 100) + '%'; }
-  else if (m.type === 'done') { clearInterval(listenT); autoDone(m.words); }
-  else if (m.type === 'error') { clearInterval(listenT); autoBusy(false); $('autoMsg').textContent = /fetch|network|load|import|Failed/i.test(m.message) ? "Erreur : le modèle de reconnaissance vocale n'a pas pu se télécharger sur cette page. En attendant, utilise « À la main »." : 'Erreur : ' + m.message; $('autoProg').classList.remove('hide'); }
+  else if (m.type === 'done') { clearInterval(listenT); freeAsr(); autoDone(m.words); }
+  else if (m.type === 'error') { clearInterval(listenT); freeAsr(); autoBusy(false); $('autoMsg').textContent = /fetch|network|load|import|Failed/i.test(m.message) ? "Erreur : le modèle de reconnaissance vocale n'a pas pu se télécharger sur cette page. En attendant, utilise « À la main »." : 'Erreur : ' + m.message; $('autoProg').classList.remove('hide'); }
 }
 async function asrSend(msg, transfer) {
   if (!worker && !direct) {
-    try { worker = new Worker(new URL('./asr.js?v=2.2', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=2.2'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
+    try { worker = new Worker(new URL('./asr.js?v=2.3', location.href), { type: 'module' }); worker.onmessage = e => onAsr(e.data); worker.onerror = async ev => { ev.preventDefault?.(); worker = null; try { direct = await import('./asr.js?v=2.3'); direct.setPost(onAsr); direct.handle(msg); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); } }; }
     catch { worker = null; }
-    if (!worker) { try { direct = await import('./asr.js?v=2.2'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
+    if (!worker) { try { direct = await import('./asr.js?v=2.3'); direct.setPost(onAsr); } catch (e) { onAsr({ type: 'error', message: 'Failed to load ' + (e && e.message || '') }); return; } }
   }
   if (worker) worker.postMessage(msg, transfer || []); else direct.handle(msg);
 }
@@ -682,9 +693,36 @@ async function aacBuffer(buf, ctx) {
    On joue alors la piste son compatible (AAC) du même fichier, calée sur la vidéo. */
 let comp = null;
 function dropCompanion() { if (comp) { try { comp.el.pause(); URL.revokeObjectURL(comp.el.src); } catch {} comp = null; } vid.muted = false; }
+/* Lecture légère : on ne lit que l'en-tête « moov » du fichier (quelques Ko) pour savoir s'il y a du son spatial,
+   au lieu de recopier toute la vidéo en mémoire (important sur iPhone). */
+async function moovInfo(file) {
+  try {
+    let pos = 0; const size = file.size;
+    while (pos + 8 <= size) {
+      const h = new DataView(await file.slice(pos, pos + 16).arrayBuffer());
+      let len = h.getUint32(0); const type = String.fromCharCode(h.getUint8(4), h.getUint8(5), h.getUint8(6), h.getUint8(7));
+      if (len === 1) len = h.getUint32(8) * 4294967296 + h.getUint32(12); else if (len === 0) len = size - pos;
+      if (len < 8) return null;
+      if (type === 'moov') {
+        if (len > 64e6) return null;
+        const b = new Uint8Array(await file.slice(pos, pos + len).arrayBuffer());
+        let sound = 0, other = 0;
+        for (let i = 0; i + 12 < b.length; i++) {
+          if (b[i] === 104 && b[i + 1] === 100 && b[i + 2] === 108 && b[i + 3] === 114 && b[i + 12] === 115 && b[i + 13] === 111 && b[i + 14] === 117 && b[i + 15] === 110) sound++; // hdlr…soun
+          if (b[i] === 97 && b[i + 1] === 112 && b[i + 2] === 97 && b[i + 3] === 99) other++; // apac
+        }
+        return { sound, other };
+      }
+      pos += len;
+    }
+  } catch (e) {}
+  return null;
+}
 async function setupCompanion(file) {
   dropCompanion();
   try {
+    const m = await moovInfo(file);
+    if (m && m.sound <= 1 && !m.other) return;
     const buf = await file.arrayBuffer();
     const r = await adtsFrom(buf);
     const aud = r.info.audioTracks;
